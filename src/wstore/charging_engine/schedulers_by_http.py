@@ -42,7 +42,7 @@ class BillingSchedulerTrigger(Resource):
             return build_response(request, 400, "Missing required field: date")
 
         try:
-            from wstore.charging_engine.management.commands.billing_scheduler import Command
+            from wstore.management.commands.billing_scheduler import Command
             cmd = Command()
             cmd.handle(date=date)
         except ValueError as e:
@@ -60,7 +60,7 @@ class PaymentSchedulerTrigger(Resource):
             return build_response(request, 403, "Not available")
 
         try:
-            from wstore.charging_engine.management.commands.payment_scheduler import Command
+            from wstore.management.commands.payment_scheduler import Command
             cmd = Command()
             cmd.handle()
         except Exception as e:

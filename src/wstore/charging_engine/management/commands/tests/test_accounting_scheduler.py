@@ -23,9 +23,10 @@ from runpy import run_path
 from unittest.mock import call, patch
 
 from django.conf import settings
+from django.core.management import call_command, get_commands
 from django.test import SimpleTestCase
 
-from wstore.charging_engine.management.commands import accounting_scheduler
+from wstore.management.commands import accounting_scheduler
 
 
 class AccountingSchedulerTests(SimpleTestCase):
@@ -46,6 +47,16 @@ class AccountingSchedulerTests(SimpleTestCase):
         ]}
 
         self.catalog.get_price.return_value = {"id": "usage-price", "priceType": "usage"}
+
+    def test_command_is_discovered_and_invoked_by_name(self):
+        self.has_pull_accounting_plugins.return_value = False
+
+        self.assertEqual("wstore", get_commands()["accounting_scheduler"])
+
+        call_command("accounting_scheduler")
+
+        self.has_pull_accounting_plugins.assert_called_once_with()
+        self.inventory.get_products.assert_not_called()
 
     def test_collects_usage_without_waiting_for_a_billing_period(self):
         self.command._process_product(self.product)

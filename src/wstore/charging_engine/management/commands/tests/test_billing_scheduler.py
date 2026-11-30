@@ -26,7 +26,7 @@ from unittest.mock import ANY, MagicMock, patch, call
 
 from django.test import TestCase
 
-from wstore.charging_engine.management.commands.billing_scheduler import Command
+from wstore.management.commands.billing_scheduler import Command
 
 
 BUNDLE_POP_ID = "urn:ngsi-ld:product-offering-price:bundle-1"
@@ -265,7 +265,7 @@ class BillingSchedulerGetPopsToBillTestCase(TestCase):
 class BillingSchedulerProcessProductTestCase(TestCase):
 
     def setUp(self):
-        refresh_patch = patch("wstore.charging_engine.management.commands.billing_scheduler.on_usage_refreshed")
+        refresh_patch = patch("wstore.management.commands.billing_scheduler.on_usage_refreshed")
         self.refresh_accounting = refresh_patch.start()
         self.addCleanup(refresh_patch.stop)
 
@@ -381,7 +381,7 @@ class BillingSchedulerFullFlowTestCase(TestCase):
     Only external dependencies (HTTP clients) are mocked."""
 
     def setUp(self):
-        refresh_patch = patch("wstore.charging_engine.management.commands.billing_scheduler.on_usage_refreshed")
+        refresh_patch = patch("wstore.management.commands.billing_scheduler.on_usage_refreshed")
         self.refresh_accounting = refresh_patch.start()
         self.addCleanup(refresh_patch.stop)
 
@@ -493,7 +493,7 @@ class BillingSchedulerFullFlowTestCase(TestCase):
 class BillingSchedulerHandleTestCase(TestCase):
 
     def setUp(self):
-        enabled_patch = patch("wstore.charging_engine.management.commands.billing_scheduler.has_pull_accounting_plugins",
+        enabled_patch = patch("wstore.management.commands.billing_scheduler.has_pull_accounting_plugins",
                               return_value=True)
         self.accounting_enabled = enabled_patch.start()
         self.addCleanup(enabled_patch.stop)
@@ -585,12 +585,12 @@ class BillingSchedulerSystemTestCase(TestCase):
     PriceEngine and LocalEngine run for real so usage matching is exercised."""
 
     def setUp(self):
-        enabled_patch = patch("wstore.charging_engine.management.commands.billing_scheduler.has_pull_accounting_plugins",
+        enabled_patch = patch("wstore.management.commands.billing_scheduler.has_pull_accounting_plugins",
                               return_value=True)
         self.accounting_enabled = enabled_patch.start()
         self.addCleanup(enabled_patch.stop)
 
-        refresh_patch = patch("wstore.charging_engine.management.commands.billing_scheduler.on_usage_refreshed")
+        refresh_patch = patch("wstore.management.commands.billing_scheduler.on_usage_refreshed")
         self.refresh_accounting = refresh_patch.start()
         self.addCleanup(refresh_patch.stop)
 
@@ -787,7 +787,7 @@ class BillingSchedulerSystemTestCase(TestCase):
     def test_daily_collection_and_billing_refresh_publish_and_bill_pending_records(self):
         from django.conf import settings
         from wstore.asset_manager.resource_plugins import decorators, plugin
-        from wstore.charging_engine.management.commands import accounting_scheduler
+        from wstore.management.commands import accounting_scheduler
 
         product = {
             **PRODUCT_USAGE_ONLY,

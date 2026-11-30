@@ -3,7 +3,7 @@ import datetime
 from django.test import SimpleTestCase, TestCase, override_settings
 from mock import MagicMock, call, patch
 
-from wstore.charging_engine.management.commands import payment_scheduler
+from wstore.management.commands import payment_scheduler
 
 
 class PaymentSchedulerTestCase(TestCase):

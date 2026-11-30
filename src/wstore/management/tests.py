@@ -20,16 +20,34 @@
 # along with this program.  If not, see <http://www.gnu.org/licenses/>.
 
 
-from django.core.management import call_command
+from io import StringIO
+
+from django.core.management import ManagementUtility, call_command, get_commands
 from django.core.management.base import CommandError
-from django.test import TestCase
-from mock import ANY, MagicMock, call
+from django.test import SimpleTestCase, TestCase
+from mock import ANY, MagicMock, call, patch
 from parameterized import parameterized
 from wstore.management.commands import downgradeplugin, loadplugin, removeplugin, resend_upgrade
 
 
 class FakeCommandError(Exception):
     pass
+
+
+class SchedulerCommandDiscoveryTests(SimpleTestCase):
+    @parameterized.expand([
+        ("accounting_scheduler",),
+        ("billing_scheduler",),
+        ("payment_scheduler",),
+    ])
+    def test_scheduler_help_resolves_the_installed_app_command(self, command):
+        self.assertEqual("wstore", get_commands()[command])
+        output = StringIO()
+
+        with patch("sys.stdout", output):
+            ManagementUtility(["manage.py", "help", command]).execute()
+
+        self.assertIn("usage: manage.py " + command, output.getvalue())
 
 
 class PluginManagementTestCase(TestCase):
