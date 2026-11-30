@@ -18,13 +18,14 @@
 # You should have received a copy of the GNU Affero General Public License
 # along with this program.  If not, see <http://www.gnu.org/licenses/>.
 
-from os import environ, path
+from os import environ
 from runpy import run_path
 from unittest.mock import call, patch
 
-from django.conf import settings
 from django.core.management import call_command, get_commands
-from django.test import SimpleTestCase
+from django.test import SimpleTestCase, override_settings
+
+import settings as project_settings
 
 from wstore.management.commands import accounting_scheduler
 
@@ -153,10 +154,11 @@ class AccountingSchedulerTests(SimpleTestCase):
         self.assertEqual([call(self.product), call(other)], self.on_usage_refreshed.call_args_list)
 
 
+@override_settings(BASEDIR="/test/overridden/base")
 class AccountingScheduleConfigurationTests(SimpleTestCase):
     def test_daily_collection_is_registered_once_for_local_billing(self):
         with patch.dict(environ, {"BAE_CB_BILLING_ENGINE": "local"}):
-            configuration = run_path(path.join(settings.BASEDIR, "settings.py"))
+            configuration = run_path(project_settings.__file__)
 
         jobs = [job for job in configuration["CRONJOBS"] if job[2] == ["accounting_scheduler"]]
 
@@ -164,7 +166,7 @@ class AccountingScheduleConfigurationTests(SimpleTestCase):
 
     def test_external_billing_has_no_accounting_billing_or_payment_schedules(self):
         with patch.dict(environ, {"BAE_CB_BILLING_ENGINE": "dome"}):
-            configuration = run_path(path.join(settings.BASEDIR, "settings.py"))
+            configuration = run_path(project_settings.__file__)
 
         commands = [job[2][0] for job in configuration["CRONJOBS"]]
 
