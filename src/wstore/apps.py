@@ -87,6 +87,46 @@ class WstoreConfig(AppConfig):
             # Don't fail startup if index creation fails
             logger.warning(f"Could not create indexes: {e}")
 
+        self._create_cb_queue_indexes()
+
+    def _create_cb_queue_indexes(self):
+        """Indexes backing customer bill webhook deduplication (see CBListener)"""
+        from wstore.store_commons.database import get_database_connection
+
+        try:
+            queue = get_database_connection().wstore_cb_queue
+            if "cb_queue_cb_id_unique_idx" not in queue.index_information():
+                # Previous versions queued one entry per duplicated hub delivery: keep
+                # the oldest entry of each customer bill before enforcing uniqueness
+                duplicates = queue.aggregate([
+                    {"$group": {"_id": "$cb_id", "ids": {"$push": "$_id"}, "count": {"$sum": 1}}},
+                    {"$match": {"count": {"$gt": 1}}},
+                ])
+                removed = 0
+                for dup in duplicates:
+                    extra_ids = sorted(dup["ids"])[1:]
+                    removed += queue.delete_many({"_id": {"$in": extra_ids}}).deleted_count
+                if removed:
+                    logger.info(f"Removed {removed} duplicated entries from wstore_cb_queue")
+
+                queue.create_index([("cb_id", 1)], name="cb_queue_cb_id_unique_idx", unique=True)
+                logger.info("Created cb_queue_cb_id_unique_idx on wstore_cb_queue")
+
+        except Exception as e:
+            # Don't fail startup: without the unique index concurrent deliveries
+            # may still produce duplicate entries
+            logger.warning(f"Could not create unique cb_id index on wstore_cb_queue: {e}")
+
+        try:
+            queue = get_database_connection().wstore_cb_queue
+            if "cb_queue_expire_at_ttl_idx" not in queue.index_information():
+                # Only processed (done) entries carry expireAt
+                queue.create_index([("expireAt", 1)], name="cb_queue_expire_at_ttl_idx", expireAfterSeconds=0)
+                logger.info("Created cb_queue_expire_at_ttl_idx on wstore_cb_queue")
+
+        except Exception as e:
+            logger.warning(f"Could not create TTL index on wstore_cb_queue: {e}")
+
     def _start_webhook_listener(self):
         """Initialize customer bill webhook listener and workers"""
         try:
