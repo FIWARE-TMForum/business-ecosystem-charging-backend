@@ -355,3 +355,9 @@ DPAS_KEY = environ.get("DPAS_KEY", "")
 BILLING_HTTP_ENABLED = environ.get("BAE_CB_BILLING_BY_HTTP_TEST_ENABLED", "False") == "True"
 # Must be positive and shorter than each subscription's billing cycle.
 PAYMENT_RECOVERY_GRACE_HOURS = float(environ.get("BAE_CB_PAYMENT_RECOVERY_GRACE_HOURS", "72"))
+
+# CUSTOMER BILL WEBHOOK
+# Seconds a processed customer bill stays in wstore_cb_queue to ignore duplicate
+# deliveries (TMForum sends one per registered hub). Expired entries are removed by
+# a TTL index; a duplicate arriving after the window is processed again.
+CB_WEBHOOK_DEDUP_WINDOW = int(environ.get("BAE_CB_WEBHOOK_DEDUP_WINDOW", "3600"))

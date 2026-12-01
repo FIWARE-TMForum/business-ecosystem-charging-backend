@@ -21,6 +21,7 @@
 import queue
 import time
 import threading
+from datetime import datetime, timedelta, timezone
 from logging import getLogger
 import requests
 import settings
@@ -62,35 +63,54 @@ class CBWorkersService:
     def _worker_loop(self):
         while True:
             task = self.cb_queue.get()
-            logger.info(f"[{threading.current_thread().name}] Processing {task['cb_id']}")
+            self._process_task(task)
 
-            result = None
+    def _process_task(self, task):
+        logger.info(f"[{threading.current_thread().name}] Processing {task['cb_id']}")
+
+        try:
+            result = self.om.complete_cb_webhook(task['cb_id'])
+        except Exception:
+            logger.exception("Customer bill %s notification processing failed", task['cb_id'])
+            # Failures are not retried automatically. Keep the entry (state "failed")
+            # until it expires so duplicate deliveries of the bill are still ignored.
+            self._finish(task, "failed")
+            return
+
+        if result and result.get("locked", False):
             try:
-                result = self.om.complete_cb_webhook(task['cb_id'])
-            except Exception:
-                logger.exception("Customer bill %s notification processing failed", task['cb_id'])
+                self.cb_queue.put_nowait(task)
+                logger.debug(f"[{threading.current_thread().name}] Re-enqueued {task['cb_id']} for retry")
+            except queue.Full:
+                self.db.wstore_cb_queue.update_one(
+                    {"_id": task["_id"]},
+                    {"$set": {"state": "pending", "in_queue": False}}
+                )
+                logger.warning(f"[{threading.current_thread().name}] Queue full, unmarked {task['cb_id']} for retry")
+        else:
+            self._finish(task, "done")
+            logger.info(f"[{threading.current_thread().name}] Completed {task['cb_id']}")
 
-            if result and result.get("locked", False):
-                try:
-                    self.cb_queue.put_nowait(task)
-                    logger.debug(f"[{threading.current_thread().name}] Re-enqueued {task['cb_id']} for retry")
-                except queue.Full:
-                    self.db.wstore_cb_queue.update_one(
-                        {"_id": task["_id"]},
-                        {"$set": {"in_queue": False}}
-                    )
-                    logger.warning(f"[{threading.current_thread().name}] Queue full, unmarked {task['cb_id']} for retry")
-            else:
-                self.db.wstore_cb_queue.delete_one({"_id": task["_id"]})
-                logger.info(f"[{threading.current_thread().name}] Completed {task['cb_id']}")
+    def _finish(self, task, state):
+        # Keep the entry as a short-lived claim so duplicate deliveries are ignored;
+        # the TTL index on expireAt removes it afterwards.
+        expire_at = datetime.now(timezone.utc) + timedelta(seconds=settings.CB_WEBHOOK_DEDUP_WINDOW)
+        self.db.wstore_cb_queue.update_one(
+            {"_id": task["_id"]},
+            {"$set": {"state": state, "in_queue": False, "expireAt": expire_at}}
+        )
+
+    def _claim_next(self):
+        # Entries created before the state field existed have no state: treat as pending
+        return self.db.wstore_cb_queue.find_one_and_update(
+            {"state": {"$in": ["pending", None]}, "in_queue": {"$ne": True}},
+            {"$set": {"state": "processing", "in_queue": True}},
+            sort=[("_id", 1)]
+        )
 
     def _carrier_loop(self):
         while True:
-            task = self.db.wstore_cb_queue.find_one_and_update(
-                {"in_queue": {"$ne": True}},
-                {"$set": {"in_queue": True}},
-                sort=[("_id", 1)]
-            )
+            task = self._claim_next()
             if task:
                 self.cb_queue.put(task)
                 logger.debug(f"Carrier moved {task['cb_id']} to queue")
@@ -98,9 +118,10 @@ class CBWorkersService:
                 time.sleep(0.5)
 
     def start(self):
+        # Entries claimed before a crash or restart are picked up again
         recovered = self.db.wstore_cb_queue.update_many(
-            {"in_queue": True},
-            {"$set": {"in_queue": False}}
+            {"$or": [{"in_queue": True}, {"state": "processing"}]},
+            {"$set": {"state": "pending", "in_queue": False}}
         )
         if recovered.modified_count > 0:
             logger.info(f"Recovered {recovered.modified_count} pending items from previous crash")

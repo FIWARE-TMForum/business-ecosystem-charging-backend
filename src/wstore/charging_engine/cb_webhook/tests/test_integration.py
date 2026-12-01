@@ -73,9 +73,14 @@ class CBWebhookIntegrationTestCase(TestCase):
 
         response = listener.create(request)
 
-        mock_db_instance.wstore_cb_queue.insert_one.assert_called_once_with({
-            "cb_id": "urn:ngsi-ld:customer-bill:fd89dd2d-85ec-4322-9e15-5a0da3fdcb70"
-        })
+        mock_db_instance.wstore_cb_queue.update_one.assert_called_once()
+        query, update = mock_db_instance.wstore_cb_queue.update_one.call_args.args
+        self.assertEqual(query, {"cb_id": "urn:ngsi-ld:customer-bill:fd89dd2d-85ec-4322-9e15-5a0da3fdcb70"})
+        self.assertEqual(update["$setOnInsert"]["cb_id"], "urn:ngsi-ld:customer-bill:fd89dd2d-85ec-4322-9e15-5a0da3fdcb70")
+        self.assertEqual(update["$setOnInsert"]["state"], "pending")
+        self.assertFalse(update["$setOnInsert"]["in_queue"])
+        self.assertIn("received_at", update["$setOnInsert"])
+        self.assertTrue(mock_db_instance.wstore_cb_queue.update_one.call_args.kwargs["upsert"])
         self.assertEqual(response.status_code, 200)
 
     @patch('wstore.charging_engine.cb_webhook.views.get_database_connection')
@@ -117,7 +122,7 @@ class CBWebhookIntegrationTestCase(TestCase):
 
         response = listener.create(request)
 
-        mock_db_instance.wstore_cb_queue.insert_one.assert_not_called()
+        mock_db_instance.wstore_cb_queue.update_one.assert_not_called()
         self.assertEqual(response.status_code, 200)
 
     @patch('wstore.ordering.ordering_management.get_database_connection')

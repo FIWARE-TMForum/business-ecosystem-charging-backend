@@ -54,9 +54,14 @@ class CBListenerTestCase(TestCase):
 
         response = listener.create(request)
 
-        mock_db_instance.wstore_cb_queue.insert_one.assert_called_once_with({
-            "cb_id": "cb-12345"
-        })
+        mock_db_instance.wstore_cb_queue.update_one.assert_called_once()
+        query, update = mock_db_instance.wstore_cb_queue.update_one.call_args.args
+        self.assertEqual(query, {"cb_id": "cb-12345"})
+        self.assertEqual(update["$setOnInsert"]["cb_id"], "cb-12345")
+        self.assertEqual(update["$setOnInsert"]["state"], "pending")
+        self.assertFalse(update["$setOnInsert"]["in_queue"])
+        self.assertIn("received_at", update["$setOnInsert"])
+        self.assertTrue(mock_db_instance.wstore_cb_queue.update_one.call_args.kwargs["upsert"])
         self.assertEqual(response.status_code, 200)
 
     @patch('wstore.charging_engine.cb_webhook.views.get_database_connection')
@@ -83,5 +88,5 @@ class CBListenerTestCase(TestCase):
 
         response = listener.create(request)
 
-        mock_db_instance.wstore_cb_queue.insert_one.assert_not_called()
+        mock_db_instance.wstore_cb_queue.update_one.assert_not_called()
         self.assertEqual(response.status_code, 200)

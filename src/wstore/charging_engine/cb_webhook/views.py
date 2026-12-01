@@ -19,7 +19,10 @@
 # along with this program.  If not, see <http://www.gnu.org/licenses/>.
 
 import json
+from datetime import datetime, timezone
 from logging import getLogger
+
+from pymongo.errors import DuplicateKeyError
 
 from wstore.store_commons.resource import Resource
 from wstore.store_commons.utils.http import build_response
@@ -39,9 +42,29 @@ class CBListener(Resource):
         logger.debug(f"Customer bill: {customer_bill}")
 
         if customer_bill["state"].lower() == "settled":
-            db.wstore_cb_queue.insert_one({
-                "cb_id": customer_bill["id"]
-            })
-            logger.info(f"Queued customer bill {customer_bill['id']} for processing")
+            cb_id = customer_bill["id"]
+            # TMForum may deliver the same event once per registered hub. The queue
+            # entry is the claim: it is kept (pending -> processing -> done) until it
+            # expires, so any further delivery of the same bill is a no-op.
+            try:
+                result = db.wstore_cb_queue.update_one(
+                    {"cb_id": cb_id},
+                    {"$setOnInsert": {
+                        "cb_id": cb_id,
+                        "state": "pending",
+                        "in_queue": False,
+                        "received_at": datetime.now(timezone.utc),
+                    }},
+                    upsert=True,
+                )
+                queued = result.upserted_id is not None
+            except DuplicateKeyError:
+                # A concurrent delivery of the same bill won the upsert race
+                queued = False
+
+            if queued:
+                logger.info(f"Queued customer bill {cb_id} for processing")
+            else:
+                logger.debug(f"Duplicate notification for bill {cb_id} ignored")
 
         return build_response(request, 200, "OK")

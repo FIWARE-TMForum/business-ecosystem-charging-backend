@@ -81,6 +81,17 @@ processing or trigger automatic callback retries. Renewal hooks receive
 `customer_bill_id` to identify duplicate notifications. Update plugin
 implementations to the buyer/inventory-based renewal signature before deployment.
 
+TMForum may deliver the same CustomerBill event several times (once per
+registered hub). Charging keeps one `wstore_cb_queue` entry per bill, moving it
+from `pending` to `processing` to `done` (or `failed` if processing raises an
+error; failures are logged and not retried). Further deliveries of that bill are
+ignored while the entry exists. Finished entries expire through a TTL index after
+`BAE_CB_WEBHOOK_DEDUP_WINDOW` seconds (default: `3600`). No permanent record is
+kept: a delivery after the window is processed again. Plugin hooks
+(`on_*_renewal`) are therefore delivered at least once. Duplicates within the
+window are suppressed, but a crash during processing can repeat a hook once
+after restart.
+
 # Testing
 
 To execute the unit tests, just run:

@@ -19,6 +19,7 @@
 # along with this program.  If not, see <http://www.gnu.org/licenses/>.
 
 import queue
+from datetime import datetime, timedelta, timezone
 from django.test import SimpleTestCase, TestCase
 from mock import MagicMock, call, patch
 from bson import ObjectId
@@ -101,8 +102,8 @@ class CBWorkersServiceTestCase(TestCase):
         service.start()
 
         mock_db_instance.wstore_cb_queue.update_many.assert_called_once_with(
-            {"in_queue": True},
-            {"$set": {"in_queue": False}}
+            {"$or": [{"in_queue": True}, {"state": "processing"}]},
+            {"$set": {"state": "pending", "in_queue": False}}
         )
 
     @patch('wstore.charging_engine.cb_webhook.cb_workers_service.get_database_connection')
@@ -143,18 +144,30 @@ class CBWorkerNotificationTestCase(SimpleTestCase):
         with self.assertLogs('wstore.charging_engine.cb_workers_service', level='ERROR'):
             with self.assertRaises(StopIteration):
                 self.service._worker_loop()
-        self.service.db.wstore_cb_queue.update_one.assert_not_called()
-        self.assertEqual(self.service.db.wstore_cb_queue.delete_one.call_args_list, [
-            call({'_id': self.task['_id']}), call({'_id': second['_id']}),
+        # Entries are kept as short-lived claims: failed and done respectively
+        self.service.db.wstore_cb_queue.delete_one.assert_not_called()
+        updates = [c.args for c in self.service.db.wstore_cb_queue.update_one.call_args_list]
+        self.assertEqual([(q, u['$set']['state']) for q, u in updates], [
+            ({'_id': self.task['_id']}, 'failed'), ({'_id': second['_id']}, 'done'),
         ])
+        self.assertTrue(all('expireAt' in u['$set'] for _, u in updates))
 
-    def test_successful_notification_is_deleted_after_processing(self):
+    @patch.object(cb_workers_service.settings, 'CB_WEBHOOK_DEDUP_WINDOW', 120, create=True)
+    def test_successful_notification_is_marked_done_with_expiration(self):
         self.service.cb_queue.get.side_effect = [self.task, StopIteration]
         self.service.om.complete_cb_webhook.return_value = None
-        self.service.om.complete_cb_webhook.side_effect = lambda bill_id: self.service.db.wstore_cb_queue.delete_one.assert_not_called()
+        before = datetime.now(timezone.utc)
         with self.assertRaises(StopIteration):
             self.service._worker_loop()
-        self.service.db.wstore_cb_queue.delete_one.assert_called_once_with({'_id': self.task['_id']})
+        self.service.db.wstore_cb_queue.delete_one.assert_not_called()
+        self.service.db.wstore_cb_queue.update_one.assert_called_once()
+        query, update = self.service.db.wstore_cb_queue.update_one.call_args.args
+        self.assertEqual(query, {'_id': self.task['_id']})
+        self.assertEqual(update['$set']['state'], 'done')
+        self.assertFalse(update['$set']['in_queue'])
+        expire_at = update['$set']['expireAt']
+        self.assertGreaterEqual(expire_at, before + timedelta(seconds=120))
+        self.assertLessEqual(expire_at, datetime.now(timezone.utc) + timedelta(seconds=120))
 
     def test_locked_notification_keeps_existing_requeue_behavior(self):
         self.service.cb_queue.get.side_effect = [self.task, StopIteration]
@@ -163,12 +176,24 @@ class CBWorkerNotificationTestCase(SimpleTestCase):
             self.service._worker_loop()
         self.service.cb_queue.put_nowait.assert_called_once_with(self.task)
         self.service.db.wstore_cb_queue.delete_one.assert_not_called()
+        self.service.db.wstore_cb_queue.update_one.assert_not_called()
 
-    def test_carrier_uses_existing_queue_claim_without_retry_metadata(self):
+    def test_locked_notification_with_full_queue_returns_entry_to_pending(self):
+        self.service.cb_queue.get.side_effect = [self.task, StopIteration]
+        self.service.cb_queue.put_nowait.side_effect = queue.Full
+        self.service.om.complete_cb_webhook.return_value = {'locked': True}
+        with self.assertRaises(StopIteration):
+            self.service._worker_loop()
+        self.service.db.wstore_cb_queue.update_one.assert_called_once_with(
+            {'_id': self.task['_id']}, {'$set': {'state': 'pending', 'in_queue': False}}
+        )
+        self.service.db.wstore_cb_queue.delete_one.assert_not_called()
+
+    def test_carrier_claims_pending_entries_as_processing(self):
         self.service.db.wstore_cb_queue.find_one_and_update.return_value = self.task
         self.service.cb_queue.put.side_effect = StopIteration
         with self.assertRaises(StopIteration):
             self.service._carrier_loop()
         claim = self.service.db.wstore_cb_queue.find_one_and_update.call_args
-        self.assertEqual(claim.args[0], {'in_queue': {'$ne': True}})
-        self.assertEqual(claim.args[1], {'$set': {'in_queue': True}})
+        self.assertEqual(claim.args[0], {'state': {'$in': ['pending', None]}, 'in_queue': {'$ne': True}})
+        self.assertEqual(claim.args[1], {'$set': {'state': 'processing', 'in_queue': True}})
