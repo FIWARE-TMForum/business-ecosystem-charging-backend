@@ -115,7 +115,7 @@ class SDRManager:
         except:
             raise ValueError("The provided value is not a valid number")
 
-        if "relatedParty" not in sdr:
+        if not sdr.get("relatedParty"):
             raise ValueError("Missing required field relatedParty")
 
         # Check that the customer exist
