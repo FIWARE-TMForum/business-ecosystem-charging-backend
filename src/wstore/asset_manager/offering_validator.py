@@ -42,7 +42,7 @@ class OfferingValidator(CatalogValidator):
 
         # Validate Bundle fields
         if "isBundle" in product_offering and product_offering["isBundle"]:
-            if "bundledProductOffering" not in product_offering:
+            if not product_offering.get("bundledProductOffering"):
                 raise ValueError("Offering bundles must contain a bundledProductOffering field")
 
             if len(product_offering["bundledProductOffering"]) < 2:
@@ -105,11 +105,11 @@ class OfferingValidator(CatalogValidator):
 
     def _is_same_value(self, value_use_value_item, value_use_id, prd_char_value, anti_collision: dict):
         use_unit = None
-        if "unitOfMeasure" in value_use_value_item:
+        if value_use_value_item.get("unitOfMeasure"):
             use_unit = value_use_value_item["unitOfMeasure"].lower()
 
         prd_unit = None
-        if "unitOfMeasure" in prd_char_value:
+        if prd_char_value.get("unitOfMeasure"):
             prd_unit = prd_char_value["unitOfMeasure"].lower()
 
         # Check if we have a range
@@ -128,7 +128,7 @@ class OfferingValidator(CatalogValidator):
                     anti_collision[value_use_id][f"from-{value_use_value_item['valueFrom']}"] = []
                 anti_collision[value_use_id][f"from-{value_use_value_item['valueFrom']}"].append(value_use_value_item["valueTo"])
         else:
-            is_same = value_use_value_item["value"] == prd_char_value["value"] and \
+            is_same = value_use_value_item.get("value") == prd_char_value.get("value") and \
             use_unit == prd_unit
 
         return is_same
@@ -156,7 +156,7 @@ class OfferingValidator(CatalogValidator):
                 # Check that the value is valid
                 if "productSpecCharacteristicValue" in value_use:
                     for value_use_value_item in value_use["productSpecCharacteristicValue"]:
-                        for prd_char_value in prd_char["productSpecCharacteristicValue"]:
+                        for prd_char_value in prd_char.get("productSpecCharacteristicValue") or []:
                             if self._is_same_value(value_use_value_item, value_use["id"], prd_char_value, anti_collision_record):
                                 break
                         else:
@@ -209,7 +209,7 @@ class OfferingValidator(CatalogValidator):
             customs = 0
 
             # Check if the pricing is included or if it is needed to download it
-            for price in product_offering["productOfferingPrice"]:
+            for price in product_offering["productOfferingPrice"] or []:
                 price_model = self._get_price(price["id"])
                 # if "id" in price and "href" in price and "priceType" not in price:
                 #     # This field is different depending on whether the model is embedded

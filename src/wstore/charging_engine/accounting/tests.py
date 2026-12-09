@@ -537,3 +537,35 @@ class SDRCollectionTestCase(TestCase):
             else:
                 views.UsageClient().update_usage_state.assert_called_once_with("1", "rejected")
                 self.assertEquals(0, self._manager_inst.update_usage.call_count)
+
+
+class MissingFieldsTestCase(TestCase):
+    tags = ("accounting-missing-fields",)
+
+    @parameterized.expand([
+        ("no_field", {}, False),
+        ("null_field", {"usageCharacteristic": None}, False),
+        ("empty_field", {"usageCharacteristic": []}, False),
+        ("incomplete_chars", {"usageCharacteristic": [{"value": "2"}, {"name": "productId"}]}, False),
+        ("match", {"usageCharacteristic": [{"name": "ProductId", "value": "2"}]}, True),
+    ])
+    def test_usage_belongs_to_product(self, name, usage, expected):
+        self.assertEqual(expected, usage_client.UsageClient()._belongs_to_product(usage, "2"))
+
+    @parameterized.expand([
+        ("missing", {}),
+        ("null", {"relatedParty": None}),
+        ("empty", {"relatedParty": []}),
+    ])
+    def test_sdr_without_related_party(self, name, extra):
+        sdr = deepcopy(BASIC_SDR)
+        sdr["status"] = "Received"
+        sdr.pop("relatedParty")
+        sdr.update(extra)
+
+        manager = sdr_manager.SDRManager()
+        manager._get_order_contract = MagicMock(return_value=(MagicMock(), MagicMock()))
+
+        with self.assertRaises(ValueError) as ctx:
+            manager.validate_sdr(sdr)
+        self.assertEqual("Missing required field relatedParty", str(ctx.exception))

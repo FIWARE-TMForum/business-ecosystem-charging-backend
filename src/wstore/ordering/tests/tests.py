@@ -1220,6 +1220,57 @@ class InventoryClientTestCase(TestCase):
         inventory_client.requests.post.assert_has_calls(expected_calls_post, any_order=True)
 
 
+    @parameterized.expand([
+        ("missing", {"name": "resource"}),
+        ("null", {"name": "resource", "resourceSpecCharacteristic": None}),
+        ("empty", {"name": "resource", "resourceSpecCharacteristic": []}),
+    ])
+    def test_create_resource_without_characteristics(self, name, spec_res):
+        inventory_client.normalize_party_ref = MagicMock(side_effect=lambda p: p)
+        self.response.json.return_value = {"id": "resource:1"}
+
+        client = inventory_client.InventoryClient()
+        client.download_spec = MagicMock(return_value=spec_res)
+
+        self.assertEqual("resource:1", client.create_resource("1", [{"id": "party:1", "role": "Seller"}]))
+        sent = inventory_client.requests.post.call_args[1]["json"]
+        self.assertEqual([], sent["resourceCharacteristic"])
+
+    @parameterized.expand([
+        ("missing", {"name": "service"}),
+        ("null", {"name": "service", "specCharacteristic": None}),
+        ("empty", {"name": "service", "specCharacteristic": []}),
+    ])
+    def test_create_service_without_characteristics(self, name, spec_serv):
+        inventory_client.normalize_party_ref = MagicMock(side_effect=lambda p: p)
+        self.response.json.return_value = {"id": "service:1"}
+
+        client = inventory_client.InventoryClient()
+        client.download_spec = MagicMock(return_value=spec_serv)
+
+        self.assertEqual("service:1", client.create_service("1", [{"id": "party:1", "role": "Seller"}]))
+        sent = inventory_client.requests.post.call_args[1]["json"]
+        self.assertEqual([], sent["serviceCharacteristic"])
+
+    @parameterized.expand([
+        ("no_values_field", {"name": "char"}, None),
+        ("null_values", {"name": "char", "characteristicValueSpecification": None}, None),
+        ("no_default", {"name": "char", "characteristicValueSpecification": [{"value": "a"}]}, None),
+        ("default_without_unit", {"name": "char", "characteristicValueSpecification": [
+            {"isDefault": True, "value": "a", "unitOfMeasure": None}]}, "a"),
+        ("default_with_unit", {"name": "char", "characteristicValueSpecification": [
+            {"isDefault": True, "value": "a", "unitOfMeasure": "GB"}]}, "a GB"),
+        ("default_range", {"name": "char", "characteristicValueSpecification": [
+            {"isDefault": True, "valueFrom": 1, "valueTo": 5}]}, "1 - 5"),
+    ])
+    def test_build_inventory_char_tolerates_missing_fields(self, name, spec_char, expected):
+        client = inventory_client.InventoryClient()
+        char = client.build_inventory_char(spec_char, "characteristicValueSpecification")
+
+        self.assertEqual("char", char["name"])
+        self.assertEqual(expected, char["value"])
+
+
 class NotifyItemCompletedTestCase(TestCase):
     tags = ("ordering", "notify-item")
 

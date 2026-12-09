@@ -310,22 +310,22 @@ class OrderingManager:
 
         postal_addresses = [
             contactMedium
-            for contactMedium in account["contact"][0]["contactMedium"]
-            if contactMedium["mediumType"] == "PostalAddress"
+            for contactMedium in account["contact"][0].get("contactMedium") or []
+            if contactMedium.get("mediumType") == "PostalAddress"
         ]
 
         if len(postal_addresses) != 1:
             logger.error("Provided Billing Account does not contain a Postal Address")
             raise OrderingError("Provided Billing Account does not contain a Postal Address")
 
-        postal_address = postal_addresses[0]["characteristic"]
+        postal_address = postal_addresses[0].get("characteristic") or {}
 
         return {
-            "street": postal_address["street1"] + "\n" + postal_address.get("street2", ""),
-            "postal": postal_address["postCode"],
-            "city": postal_address["city"],
-            "province": postal_address["stateOrProvince"],
-            "country": postal_address["country"],
+            "street": (postal_address.get("street1") or "") + "\n" + (postal_address.get("street2") or ""),
+            "postal": postal_address.get("postCode", ""),
+            "city": postal_address.get("city", ""),
+            "province": postal_address.get("stateOrProvince", ""),
+            "country": postal_address.get("country", ""),
         }
 
     def _terms_found(self, offering_info):
@@ -333,7 +333,7 @@ class OrderingManager:
         found = False
         if "productOfferingTerm" in offering_info:
             for term in offering_info["productOfferingTerm"]:
-                if term["name"].lower() not in expected_terms:
+                if (term.get("name") or "").lower() not in expected_terms:
                     found = True
                     break
 
@@ -584,14 +584,14 @@ class OrderingManager:
             if "resourceSpecification" in spec_info:
                 # Create resources in the inventory
                 resources = [
-                    inventory_client.create_resource(resource["id"], product["relatedParty"])
+                    inventory_client.create_resource(resource["id"], product.get("relatedParty", []))
                     for resource in spec_info["resourceSpecification"]
                 ]
 
             if "serviceSpecification" in spec_info:
                 # Create services in the inventory
                 services = [
-                    inventory_client.create_service(service["id"], product["relatedParty"])
+                    inventory_client.create_service(service["id"], product.get("relatedParty", []))
                     for service in spec_info["serviceSpecification"]
                 ]
 
@@ -665,8 +665,8 @@ class OrderingManager:
             if "productOfferingTerm" in offering_info:
                 mode = 'manual'
                 for term in offering_info["productOfferingTerm"]:
-                    if term["name"].lower() == "procurement":
-                        mode = term["description"].lower()
+                    if (term.get("name") or "").lower() == "procurement":
+                        mode = (term.get("description") or "manual").lower()
                         break
 
                 if mode != 'automatic':
@@ -725,8 +725,8 @@ class OrderingManager:
         if "productOfferingTerm" in offering_info:
                 mode = 'manual'
                 for term in offering_info["productOfferingTerm"]:
-                    if term["name"].lower() == "procurement":
-                        mode = term["description"].lower()
+                    if (term.get("name") or "").lower() == "procurement":
+                        mode = (term.get("description") or "manual").lower()
                         break
 
                 if mode != 'automatic':

@@ -53,7 +53,7 @@ class InventoryUpgrader(Thread):
             resp = requests.get(prod_url)
             resp.raise_for_status()
 
-            self._product_name = resp.json()["name"]
+            self._product_name = resp.json().get("name")
         except HTTPError:
             self._product_name = None
 
@@ -115,7 +115,7 @@ class InventoryUpgrader(Thread):
             dig_char = False
             id_str = ""
 
-            name = characteristic["name"].lower()
+            name = (characteristic.get("name") or "").lower()
 
             if name.endswith("asset type") or name.endswith("media type") or name.endswith("location"):
                 # There are several formats for asset characteristics within the inventory products depending on
@@ -159,7 +159,7 @@ class InventoryUpgrader(Thread):
                 product_id = str(product["id"])
 
                 new_characteristics = []
-                for char in product.get("productCharacteristic", []):
+                for char in product.get("productCharacteristic") or []:
                     is_dig, ids_str = is_digital_char(char)
                     if not is_dig:
                         new_characteristics.append(char)

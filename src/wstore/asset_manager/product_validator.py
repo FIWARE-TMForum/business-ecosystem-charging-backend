@@ -181,7 +181,7 @@ class ProductValidator(CatalogValidator):
         if is_digital:
             asset = Resource.objects.get(pk=ObjectId(asset_id))
 
-        elif product_spec["isBundle"]:
+        elif product_spec.get("isBundle"):
             # Get the list of bundles pending to be attached of the given provider
             pending_bundles = Resource.objects.filter(
                 product_id=None,
@@ -319,13 +319,13 @@ class ProductValidator(CatalogValidator):
         is_digital = asset_t is not None and media_type is not None and url is not None
 
         # Product spec bundles are intended for creating composed products, it cannot contain its own asset
-        if product_spec["isBundle"] and is_digital:
+        if product_spec.get("isBundle") and is_digital:
             raise ProductError("Product spec bundles cannot define digital assets")
 
-        if not product_spec["isBundle"] and is_digital:
+        if not product_spec.get("isBundle") and is_digital:
             # Process the new digital product
             self._validate_product(provider, asset_t, media_type, url, asset_id)
 
-        elif product_spec["isBundle"] and not is_digital:
+        elif product_spec.get("isBundle") and not is_digital:
             # The product bundle may contain digital products already registered
             self._build_bundle(provider, product_spec)
