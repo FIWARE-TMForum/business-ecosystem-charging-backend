@@ -25,6 +25,7 @@ import smtplib
 import ssl
 import requests
 
+from html import escape
 from logging import getLogger
 from django.core.exceptions import ImproperlyConfigured
 
@@ -41,7 +42,7 @@ from wstore.models import EmailConfig
 
 logger = getLogger("wstore.default_logger")
 
-SUPPORTED_CONTACT_US_TYPES = ("general", "technical", "onboarding", "legal")
+SUPPORTED_CONTACT_US_TYPES = ("general", "technical", "onboarding", "legal", "compliance")
 
 
 def _get_contact_us_destinations(email_config):
@@ -50,6 +51,7 @@ def _get_contact_us_destinations(email_config):
         "technical": getattr(email_config, "contact_us_technical", ""),
         "onboarding": getattr(email_config, "contact_us_onboarding", ""),
         "legal": getattr(email_config, "contact_us_legal", ""),
+        "compliance": getattr(email_config, "contact_us_compliance", ""),
     }
 
 
@@ -250,6 +252,18 @@ class NotificationCollection(Resource):
         except:
             raise ValueError(f"Error fetching party information")
 
+    @staticmethod
+    def _get_party_email(party):
+        """
+        Get the organization email from the party contact mediums.
+        """
+        party_email = None
+        for medium in party.get("contactMedium", []):
+            if medium["mediumType"].lower() == "email":
+                party_email = medium["characteristic"]["emailAddress"]
+
+        return party_email
+
     def _send_notification_email(self, request, recipient_email, subject, message):
         try:
             notif = NotificationsHandler()
@@ -276,12 +290,7 @@ class NotificationCollection(Resource):
         except:
             return build_response(request, 400, "Error fetching party information")
 
-        # Get organization email from the party
-        party_email = None
-        if "contactMedium" in recipient:
-            for medium in recipient["contactMedium"]:
-                if medium["mediumType"].lower() == "email":
-                    party_email = medium["characteristic"]["emailAddress"]
+        party_email = self._get_party_email(recipient)
 
         if party_email is None:
             return build_response(request, 400, "The recipient does not have a valid email address")
@@ -327,3 +336,165 @@ class ConfiguredNotificationCollection(NotificationCollection):
             return build_response(request, 500, "Configured notification recipient email is not set")
 
         return self._send_notification_email(request, recipient_email, subject, message)
+
+
+class ComplianceNotificationCollection(NotificationCollection):
+    """
+    Notifies the compliance team and the provider that a compliance
+    validation has been requested for an product.
+    """
+
+    PROVIDER_SUBJECT = "Compliance validation request received"
+    COMPLIANCE_SUBJECT = "New compliance validation request"
+
+    def _get_compliance_notification_data(self, request):
+        try:
+            data = json.loads(request.body)
+            recipient = data["recipient"]
+            product = data["product"]
+
+            if not isinstance(recipient, str) or not recipient.strip():
+                raise ValueError("Invalid recipient")
+
+            if not isinstance(product, dict):
+                raise ValueError("Invalid product")
+
+            product_id = product.get("id", "")
+            product_name = product.get("name", "")
+            product_version = product.get("version", "")
+
+            if any(not isinstance(value, str) for value in (product_id, product_name, product_version)):
+                raise ValueError("Invalid product")
+
+            if not product_id.strip() and not product_name.strip():
+                raise ValueError("Invalid product")
+        except (TypeError, ValueError, KeyError):
+            raise ValueError("The provided data is not a valid JSON object")
+
+        return {
+            "recipient": recipient,
+            "product_id": product_id.strip(),
+            "product_name": product_name.strip(),
+            "product_version": product_version.strip(),
+        }
+
+    @staticmethod
+    def _product_reference(data):
+        name = data["product_name"] or data["product_id"]
+        reference = name
+        if data["product_version"]:
+            reference += f" (version {data['product_version']})"
+        if data["product_name"] and data["product_id"]:
+            reference += f" [{data['product_id']}]"
+
+        return escape(reference)
+
+    @staticmethod
+    def _provider_message(product_reference, compliance_email):
+        message = (
+            f"<p>Dear partner,</p>"
+            f"<p>your compliance validation request for product <b>{product_reference}</b> has been acquired "
+            f"and it's currently in processing by the DOME compliance validation team. "
+            f"You will receive further notification once the process is completed.</p>"
+        )
+
+        if compliance_email:
+            compliance_email = escape(compliance_email, quote=True)
+            message += (
+                f"<p>If you need to communicate with the DOME compliance team please refer to the following "
+                f'email address: <a href="mailto:{compliance_email}">{compliance_email}</a>.</p>'
+            )
+
+        return message
+
+    @staticmethod
+    def _compliance_message(product_reference, provider_id, provider, provider_email):
+        provider_name = escape(str(provider.get("tradingName") or provider.get("name") or provider_id))
+        message = (
+            f"<p>Dear compliance team,</p>"
+            f"<p>a new compliance validation request has been submitted for product <b>{product_reference}</b>.</p>"
+            f"<p>Provider: {provider_name}"
+        )
+
+        if provider_email:
+            provider_email = escape(provider_email, quote=True)
+            message += f'<br>Provider email: <a href="mailto:{provider_email}">{provider_email}</a></p>'
+            message += (
+                "<p>The provider has been informed that the request is being processed and that they will be "
+                "notified once the process is completed.</p>"
+            )
+        else:
+            message += "</p><p>The provider email could not be retrieved, so the provider has not been notified.</p>"
+
+        return message
+
+    def _get_compliance_email(self):
+        email_config = get_email_config()
+        if email_config is None:
+            logger.error("Compliance notification configuration is not set")
+            return ""
+
+        compliance_email = _get_contact_us_destinations(email_config)["compliance"]
+        if not compliance_email:
+            logger.error("Compliance notification recipient email is not set")
+
+        return compliance_email
+
+    def _get_provider(self, provider_id):
+        try:
+            provider = self.get_party(provider_id)
+        except ValueError:
+            logger.error(f"Error fetching provider party {provider_id} for compliance notification")
+            return {}, None
+
+        provider_email = self._get_party_email(provider)
+        if provider_email is None:
+            logger.error(f"Provider party {provider_id} does not have a valid email address")
+
+        return provider, provider_email
+
+    @staticmethod
+    def _send(recipient, subject, message):
+        try:
+            NotificationsHandler().send_custom_email(recipient, subject, message)
+        except Exception as e:
+            logger.error(f"Error sending compliance notification email to {recipient}: {str(e)}")
+            return False
+
+        return True
+
+    @supported_request_mime_types(("application/json",))
+    def create(self, request):
+        try:
+            data = self._get_compliance_notification_data(request)
+        except ValueError:
+            return build_response(request, 400, "The provided data is not a valid JSON object")
+
+        # The compliance team and the provider are notified independently, so a
+        # problem with one of them does not prevent the other from being notified
+        compliance_email = self._get_compliance_email()
+        provider, provider_email = self._get_provider(data["recipient"])
+        product_reference = self._product_reference(data)
+
+        compliance_sent = bool(compliance_email) and self._send(
+            compliance_email,
+            self.COMPLIANCE_SUBJECT,
+            self._compliance_message(product_reference, data["recipient"], provider, provider_email),
+        )
+
+        provider_sent = bool(provider_email) and self._send(
+            provider_email,
+            self.PROVIDER_SUBJECT,
+            self._provider_message(product_reference, compliance_email),
+        )
+
+        if compliance_sent and provider_sent:
+            return build_response(request, 200, "Notification sent successfully")
+
+        if provider_sent:
+            return build_response(request, 200, "Notification sent to the provider only")
+
+        if compliance_sent:
+            return build_response(request, 200, "Notification sent to the compliance team only")
+
+        return build_response(request, 500, "Error sending notification email")

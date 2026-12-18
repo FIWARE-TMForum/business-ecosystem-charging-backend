@@ -154,6 +154,7 @@ class NotificationsTestCase(TestCase):
         NOTIFICATION_RECIPIENT_EMAIL_TECHNICAL="",
         NOTIFICATION_RECIPIENT_EMAIL_ONBOARDING="",
         NOTIFICATION_RECIPIENT_EMAIL_LEGAL="",
+        NOTIFICATION_RECIPIENT_EMAIL_COMPLIANCE="",
     )
     @patch.object(email_config, "EmailConfig")
     def test_email_persists_environment_defaults_without_admin_config(self, model):
@@ -165,6 +166,7 @@ class NotificationsTestCase(TestCase):
             "contact_us_technical": "support@example.org",
             "contact_us_onboarding": "support@example.org",
             "contact_us_legal": "support@example.org",
+            "contact_us_compliance": "support@example.org",
         }
         persisted_config = MagicMock(**defaults)
         model.objects.get_or_create.return_value = (persisted_config, True)
@@ -420,7 +422,7 @@ class NotificationsTestCase(TestCase):
 
 
 class EmailConfigDefaultsTestCase(TestCase):
-    @parameterized.expand([("general",), ("technical",), ("onboarding",), ("legal",)])
+    @parameterized.expand([("general",), ("technical",), ("onboarding",), ("legal",), ("compliance",)])
     @override_settings(
         WSTOREMAILUSER="env-user", WSTOREMAILPASS="env-password",
         WSTOREMAIL="env@example.org", SMTPSERVER="smtp.env.example.org", SMTPPORT="2525",
@@ -431,7 +433,7 @@ class EmailConfigDefaultsTestCase(TestCase):
         model.objects.get_or_create.return_value = (MagicMock(), True)
         overrides = {
             "NOTIFICATION_RECIPIENT_EMAIL_" + category.upper(): ""
-            for category in ("general", "technical", "onboarding", "legal")
+            for category in ("general", "technical", "onboarding", "legal", "compliance")
         }
         overrides["NOTIFICATION_RECIPIENT_EMAIL"] = "fallback@example.org"
         overrides["NOTIFICATION_RECIPIENT_EMAIL_" + support_type.upper()] = "specific@example.org"
@@ -440,7 +442,7 @@ class EmailConfigDefaultsTestCase(TestCase):
             email_config.get_email_config()
 
         defaults = model.objects.get_or_create.call_args[1]["defaults"]
-        for category in ("general", "technical", "onboarding", "legal"):
+        for category in ("general", "technical", "onboarding", "legal", "compliance"):
             expected = "specific@example.org" if category == support_type else "fallback@example.org"
             self.assertEqual(expected, defaults["contact_us_" + category])
 
@@ -460,11 +462,12 @@ class EmailConfigDefaultsTestCase(TestCase):
             NOTIFICATION_RECIPIENT_EMAIL_TECHNICAL="",
             NOTIFICATION_RECIPIENT_EMAIL_ONBOARDING="",
             NOTIFICATION_RECIPIENT_EMAIL_LEGAL="",
+            NOTIFICATION_RECIPIENT_EMAIL_COMPLIANCE="",
         ):
             email_config.get_email_config()
 
         defaults = model.objects.get_or_create.call_args[1]["defaults"]
-        for support_type in ("general", "technical", "onboarding", "legal"):
+        for support_type in ("general", "technical", "onboarding", "legal", "compliance"):
             self.assertEqual(recipient or "", defaults["contact_us_" + support_type])
 
     @patch.object(email_config, "EmailConfig")

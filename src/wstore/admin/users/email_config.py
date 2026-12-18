@@ -50,5 +50,8 @@ def get_email_config():
         "contact_us_legal": (
             settings.NOTIFICATION_RECIPIENT_EMAIL_LEGAL or settings.NOTIFICATION_RECIPIENT_EMAIL or ""
         ),
+        "contact_us_compliance": (
+            settings.NOTIFICATION_RECIPIENT_EMAIL_COMPLIANCE or settings.NOTIFICATION_RECIPIENT_EMAIL or ""
+        ),
     })
     return config
