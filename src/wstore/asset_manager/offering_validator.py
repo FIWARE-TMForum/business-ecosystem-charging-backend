@@ -19,7 +19,7 @@
 # You should have received a copy of the GNU Affero General Public License
 # along with this program.  If not, see <http://www.gnu.org/licenses/>.
 
-from decimal import Decimal
+from decimal import Decimal, InvalidOperation
 from logging import getLogger
 
 from wstore.asset_manager.catalog_validator import CatalogValidator
@@ -57,8 +57,14 @@ class OfferingValidator(CatalogValidator):
         if not CurrencyCode.contains(price["unit"]):
             raise ValueError("Unrecognized currency: " + price["unit"])
 
-        if Decimal(price["value"]) <= Decimal("0"):
-            raise ValueError("Invalid price, it must be greater than zero.")
+        try:
+            amount = Decimal(str(price["value"]))
+        except (KeyError, InvalidOperation) as exc:
+            raise ValueError("Invalid price, expected a numeric value.") from exc
+
+        if not amount.is_finite() or amount < Decimal("0"):
+            raise ValueError("Invalid price, expected a finite non-negative value.")
+        return amount
 
     def _is_same_value(self, value_use_value_item, value_use_id, prd_char_value, anti_collision: dict):
         use_unit = None
@@ -167,7 +173,12 @@ class OfferingValidator(CatalogValidator):
         if "price" not in price_component:
             raise ValueError("Missing required field price in productOfferingPrice")
 
-        self._validate_value_price(price_component["price"])
+        amount = self._validate_value_price(price_component["price"])
+        if amount == 0 and (
+            price_component.get("isBundle") is not False or price_component["priceType"].lower() != "one time"
+        ):
+            raise ValueError("Invalid price, it must be greater than zero.")
+
         self._validate_char_value_use(price_component, product_spec, anti_collision_record=anti_collision)
 
     def _validate_offering_pricing(self, provider, product_offering):

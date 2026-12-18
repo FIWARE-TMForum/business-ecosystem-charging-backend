@@ -28,14 +28,14 @@ from bson.objectid import ObjectId
 from django.conf import settings
 from django.contrib.auth.models import User
 from django.core.exceptions import ImproperlyConfigured
-from django.test import SimpleTestCase, TestCase
+from django.test import RequestFactory, SimpleTestCase, TestCase
 from django.test.utils import override_settings
 from mock import MagicMock, call, patch
 from parameterized import parameterized
 
 from wstore.admin.users import notification_handler
 from wstore.models import Organization
-from wstore.ordering import inventory_client, ordering_client, ordering_management
+from wstore.ordering import inventory_client, ordering_client, ordering_management, views
 from wstore.ordering.errors import OrderingError, InventoryError
 from wstore.ordering.models import Contract, Offering, Order, PaymentRecord
 from wstore.ordering.tests.test_data import *
@@ -1702,6 +1702,114 @@ class NotifyItemCompletedTestCase(TestCase):
             raw_order["id"],
             {"id": "product_123", "productOffering": {"id": "offering_1"}}
         )
+
+    def test_process_order_completed_settles_only_external_bills(self):
+        manager, recurring_product = self._prepare_activation_completion("payment-automatic")
+        ordering_management.Order.objects.filter.return_value = [self._order_model]
+        self._contract.customer_bill = {"id": "cb_internal", "internal": True}
+        paid_contract = MagicMock(item_id="item_2", customer_bill={"id": "cb_456"})
+        self._order_model.get_contracts.return_value = [self._contract, paid_contract]
+        self._raw_order["productOrderItem"].append({"id": "item_2", "productOffering": {"href": "offering_2"}})
+        paid_product = {"id": "product_456"}
+        manager.complete_inventory_product.side_effect = [recurring_product, paid_product]
+
+        with patch.object(ordering_management.NotificationsHandler, "send_acquired_notification"):
+            manager.process_order_completed(self._raw_order)
+
+        self._billing_client_inst.set_customer_bill.assert_called_once_with("settled", "cb_456")
+        self.assertEqual(
+            [call(self._raw_order["id"], recurring_product), call(self._raw_order["id"], paid_product)],
+            manager.activate_product.call_args_list,
+        )
+
+    def test_seller_completion_activates_all_outstanding_completed_items_once(self):
+        manager, semi = self._prepare_activation_completion("payment-automatic")
+        self._contract.product_id = semi["id"]
+        self._contract.processed = True
+        other = {"id": "product_456", "productOffering": {"id": "offering_2"}}
+        second = MagicMock(item_id="item_2", product_id=other["id"], processed=False)
+        self._order_model.get_contracts.return_value = [self._contract, second]
+        manager.complete_inventory_product.side_effect = [semi, other]
+        ordering_management.Order.objects.filter.return_value = [self._order_model]
+        self._raw_order["state"] = "inProgress"
+        self._raw_order["productOrderItem"][0]["state"] = "completed"
+        self._raw_order["productOrderItem"].extend([
+            {"id": "auto", "state": "completed", "productOffering": {"id": "auto"}},
+            {"id": "item_2", "state": "completed", "productOffering": {"href": "offering_2"}},
+            {"id": "ended", "state": "completed", "productOffering": {"id": "ended"}},
+            {"id": "waiting", "state": "inProgress"},
+            {"id": "failed", "state": "failed"},
+            {"id": "cancelled", "state": "cancelled"},
+        ])
+        request = RequestFactory().post("/", data={}, content_type="application/json")
+        request.user = MagicMock(is_anonymous=False)
+        products = [
+            {"id": "active", "status": "active", "productOffering": {"id": "auto"}},
+            {"id": "old", "status": "terminated", "productOffering": {"id": "ended"}},
+        ]
+        with patch.object(views, "OrderingClient") as ordering, patch.object(
+            views, "InventoryClient"
+        ) as inventory, patch.object(views, "OrderingManager", return_value=manager), patch.object(
+            ordering_management.NotificationsHandler, "send_acquired_notification"
+        ) as notify:
+            ordering.return_value.get_order.side_effect = lambda _: deepcopy(self._raw_order)
+            inventory.return_value.iter_products.side_effect = [
+                iter(products + [dict(semi, status=status), dict(other, status=status)])
+                for status in ("created", "active")
+            ]
+            view = views.NotifyOrderCollection(permitted_methods=("POST",))
+            for _ in range(2):
+                self.assertEqual(view.create(request, self._raw_order["id"]).status_code, 200)
+
+        self.assertEqual(manager.activate_product.call_args_list, [
+            call(self._raw_order["id"], semi), call(self._raw_order["id"], other)
+        ])
+        self._billing_client_inst.set_customer_bill.assert_called_once_with("settled", "cb_123")
+        self.assertEqual(notify.call_count, 2)
+
+    def test_seller_completion_reuses_a_manual_product_awaiting_activation(self):
+        manager, product = self._prepare_activation_completion("manual")
+        ordering_management.Order.objects.filter.return_value = []
+        self._raw_order["productOrderItem"][0]["state"] = "completed"
+        with patch.object(ordering_management.NotificationsHandler, "send_acquired_notification") as notify:
+            for status in ("created", "active", "suspended", "terminated"):
+                manager.process_order_completed(self._raw_order, [dict(product, status=status)])
+        manager.complete_inventory_product.assert_not_called()
+        self._inventory_client_inst.activate_product.assert_called_once_with(product["id"])
+        notify.assert_called_once()
+
+    def test_seller_completion_does_not_activate_automatic_offering(self):
+        manager, _ = self._prepare_activation_completion()
+        ordering_management.Order.objects.filter.return_value = [self._order_model]
+        self._raw_order["productOrderItem"][0]["state"] = "completed"
+        with patch.object(ordering_management.NotificationsHandler, "send_acquired_notification") as notify:
+            manager.process_order_completed(self._raw_order)
+        manager.complete_inventory_product.assert_not_called()
+        self._billing_client_inst.set_customer_bill.assert_not_called()
+        notify.assert_not_called()
+
+    def test_semi_completed_before_payment_receives_payment_details_without_reactivation(self):
+        manager, product = self._prepare_activation_completion("payment-automatic")
+        self._contract.product_id = product["id"]
+        self._contract.processed = False
+        self._order_model.sales_ids = []
+        ordering_management.Order.objects.filter.return_value = [self._order_model]
+        self._raw_order["productOrderItem"][0]["state"] = "completed"
+        characteristic = {"name": "size", "value": "small"}
+        self._inventory_client_inst.get_product.return_value = {"productCharacteristic": [characteristic]}
+        with patch.object(ordering_management.NotificationsHandler, "send_acquired_notification") as notify:
+            manager.process_order_completed(self._raw_order)
+            manager.activate_product.assert_called_once_with(self._raw_order["id"], product)
+            self._billing_client_inst.set_customer_bill.assert_not_called()
+            self._order_model.sales_ids = ["sale_123"]
+            manager.notify_item_completed(self._order_model, self._contract, self._raw_order)
+
+        manager.activate_product.assert_called_once()
+        notify.assert_called_once()
+        self._inventory_client_inst.patch_product.assert_called_once_with(product["id"], {
+            "productCharacteristic": [characteristic, {"name": "paymentPreAuthorizationId", "value": "sale_123"}]
+        })
+        self._billing_client_inst.set_customer_bill.assert_called_once_with("settled", "cb_123")
 
     def test_notify_item_completed_without_customer_bill_id(self):
         # Setup contract without customer bill id

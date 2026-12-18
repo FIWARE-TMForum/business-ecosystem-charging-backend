@@ -255,7 +255,7 @@ class PaymentConfirmation(Resource):
 
         # Instead of set_initial_states, we can call it directly
         try:
-            logger.debug(f"Calling notify_completed()...")
+            logger.debug(f"Calling notify_item_completed()...")
             om = OrderingManager()
             for payout_item in payout_list:
                 cb_id = payout_item["paymentItemExternalId"]
