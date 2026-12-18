@@ -42,7 +42,12 @@ from wstore.models import EmailConfig
 
 logger = getLogger("wstore.default_logger")
 
-SUPPORTED_CONTACT_US_TYPES = ("general", "technical", "onboarding", "legal", "compliance")
+# Support types users can address through the public contact-us endpoint
+SUPPORTED_CONTACT_US_TYPES = ("general", "technical", "onboarding", "legal")
+
+# Destinations administrators can configure. The compliance destination is
+# only used internally by the compliance notification endpoint
+CONFIGURABLE_DESTINATION_TYPES = SUPPORTED_CONTACT_US_TYPES + ("compliance",)
 
 
 def _get_contact_us_destinations(email_config):
@@ -60,7 +65,7 @@ def _parse_contact_us_destinations(data):
     if not isinstance(contact_us_destinations, dict):
         raise ValueError("contactUsDestinations must be an object")
 
-    if any(key not in SUPPORTED_CONTACT_US_TYPES for key in contact_us_destinations):
+    if any(key not in CONFIGURABLE_DESTINATION_TYPES for key in contact_us_destinations):
         raise ValueError("Unsupported contact-us destination")
 
     if any(not isinstance(value, str) or len(value) > 100 for value in contact_us_destinations.values()):

@@ -259,6 +259,22 @@ class AdminViewTestCase(TestCase):
         self._email_instance.send_custom_email.assert_not_called()
         views.build_response.assert_called_once_with(request, 400, "The provided data is not a valid JSON object")
 
+    def test_configured_notifications_api_rejects_compliance_support_type(self):
+        email_config = MagicMock()
+        email_config.contact_us_compliance = "compliance@example.org"
+        views.EmailConfig.objects.first.return_value = email_config
+        request = self._mock_request({
+            "message": "Test message",
+            "subject": "Test subject",
+            "supportType": "compliance",
+        })
+
+        api = views.ConfiguredNotificationCollection(permitted_methods=("POST",))
+        api.create(request)
+
+        self._email_instance.send_custom_email.assert_not_called()
+        views.build_response.assert_called_once_with(request, 400, "The provided data is not a valid JSON object")
+
     def test_configured_notifications_api_missing_configuration(self):
         views.EmailConfig.objects.first.return_value = None
         request = self._mock_request({
