@@ -295,7 +295,7 @@ class AdminViewTestCase(TestCase):
     def _compliance_request(self, **overrides):
         body = {
             "recipient": "urn:organization:1",
-            "product": {"id": "urn:product:1", "name": "My <Product>", "version": "1.0"},
+            "product": {"id": "urn:product:1", "name": "My <Product>"},
         }
         body.update(overrides)
         return self._mock_request(body)
@@ -313,7 +313,7 @@ class AdminViewTestCase(TestCase):
         recipient, subject, message = calls[0][0]
         self.assertEqual("compliance@example.org", recipient)
         self.assertEqual("New compliance validation request", subject)
-        self.assertIn("My &lt;Product&gt; (version 1.0) [urn:product:1]", message)
+        self.assertIn("My &lt;Product&gt; [urn:product:1]", message)
         self.assertIn("Provider &lt;Inc&gt;", message)
         self.assertIn("provider@example.org", message)
 
@@ -321,7 +321,7 @@ class AdminViewTestCase(TestCase):
         self.assertEqual("provider@example.org", recipient)
         self.assertEqual("Compliance validation request received", subject)
         self.assertIn("Dear partner", message)
-        self.assertIn("My &lt;Product&gt; (version 1.0) [urn:product:1]", message)
+        self.assertIn("My &lt;Product&gt; [urn:product:1]", message)
         self.assertIn("DOME compliance validation team", message)
         self.assertIn("mailto:compliance@example.org", message)
 
@@ -343,7 +343,7 @@ class AdminViewTestCase(TestCase):
         ("empty_recipient", {"recipient": " "}),
         ("missing_product", {"product": None}),
         ("product_not_object", {"product": "urn:product:1"}),
-        ("product_without_reference", {"product": {"version": "1.0"}}),
+        ("product_without_reference", {"product": {"description": "No id or name"}}),
         ("product_invalid_name", {"product": {"name": 3}}),
     ])
     def test_compliance_notification_invalid_body(self, name, overrides):

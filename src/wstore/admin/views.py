@@ -361,9 +361,8 @@ class ComplianceNotificationCollection(NotificationCollection):
 
             product_id = product.get("id", "")
             product_name = product.get("name", "")
-            product_version = product.get("version", "")
 
-            if any(not isinstance(value, str) for value in (product_id, product_name, product_version)):
+            if any(not isinstance(value, str) for value in (product_id, product_name)):
                 raise ValueError("Invalid product")
 
             if not product_id.strip() and not product_name.strip():
@@ -375,15 +374,12 @@ class ComplianceNotificationCollection(NotificationCollection):
             "recipient": recipient,
             "product_id": product_id.strip(),
             "product_name": product_name.strip(),
-            "product_version": product_version.strip(),
         }
 
     @staticmethod
     def _product_reference(data):
         name = data["product_name"] or data["product_id"]
         reference = name
-        if data["product_version"]:
-            reference += f" (version {data['product_version']})"
         if data["product_name"] and data["product_id"]:
             reference += f" [{data['product_id']}]"
 
