@@ -104,7 +104,7 @@ class NotifyOrderCollection(Resource):
     @supported_request_mime_types(("application/json",))
     def create(self, request, order_id):
         """
-        This mthod is called when a product order is completed
+        Handle the order items completed by the seller.
         :param request:
         :return:
         """
@@ -114,25 +114,27 @@ class NotifyOrderCollection(Resource):
             order = oc.get_order(order_id)
         except Exception as e:
             # The order is correct so we cannot set is as failed
-            logger.error("The order {} could not be retrieved {}".format(order["id"], str(e.value)))
+            logger.error("The order {} could not be retrieved {}".format(order_id, str(e)))
             return build_response(request, 400, 'Error accessing the product order')
+
+        order["productOrderItem"] = [
+            item for item in order["productOrderItem"] if item.get("state") == "completed"
+        ]
+        if not order["productOrderItem"]:
+            return build_response(request, 200, "OK")
 
         # Check if the product already exists
         try:
-            logger.debug('the product already exists')
+            logger.debug("Checking existing products for order %s", order_id)
             iv = InventoryClient()
-            products = iv.get_products(query={"name": "oid-{}".format(order["id"]), "status":"active"})
-
-            if len(products) > 0:
-                return build_response(request, 200, "OK")
-
+            products = list(iv.iter_products(query={"name": "oid-{}".format(order["id"])}))
         except Exception as e:
-            logger.error("1. The products for order {} could not be created {}".format(order["id"], str(e.value)))
+            logger.error("1. The products for order {} could not be created {}".format(order["id"], str(e)))
             return build_response(request, 400, 'Error creating product in the inventory')
 
         om = OrderingManager()
         try:
-            om.process_order_completed(order)
+            om.process_order_completed(order, products)
         except Exception as e:
             # The order is correct so we cannot set is as failed
             logger.error("2. The products for order {} could not be created".format(order.get("id", "undefined")))
