@@ -423,16 +423,13 @@ class OrderingManager:
         # product["productCharacteristic"].extend([{"name": "service", "value": service}] for service in services)
 
         # ready to overwrite product characteristic
-        product["productCharacteristic"] = []
-        product["productPrice"] = []
         logger.debug("product characteristic treatment")
 
-        if extra_char is not None:
-            product["productCharacteristic"].extend(extra_char)
-
-        if contract and contract.prd_after_paid is not None:
-            product["productCharacteristic"].extend(contract.prd_after_paid["product_characteristic"])
-            product["productPrice"].extend(contract.prd_after_paid["product_price"])
+        if contract and contract.prd_after_paid:
+            product["productCharacteristic"] = (extra_char or []) + contract.prd_after_paid["product_characteristic"]
+            product["productPrice"] = contract.prd_after_paid["product_price"]
+        elif extra_char:
+            product.setdefault("productCharacteristic", []).extend(extra_char)
 
         logger.info("Creating/updating product in the inventory")
         new_product = inventory_client.create_product(product) if contract == None\
@@ -545,6 +542,25 @@ class OrderingManager:
             extra_char.append({"name": attr_name, "value": sale_id})
         return extra_char
 
+    def activate_free_contracts(self, order_model: Order, raw_order: dict, free_item_ids: list) -> bool:
+        success = True
+        items_by_id = {item["id"]: item for item in raw_order["productOrderItem"]}
+        for item_id in free_item_ids:
+            try:
+                item = items_by_id[item_id]
+                if item.get("state") in ("completed", "failed", "cancelled"):
+                    continue
+                contract = order_model.get_item_contract(item_id)
+                if contract.processed:
+                    continue
+                offering_info = self.get_offer_info(item)
+                if self._get_mode(offering_info) == "automatic":
+                    self._activate_automatic_item(order_model, contract, raw_order, offering_info, extra_char=[])
+            except Exception:
+                logger.exception("Could not activate free item %s of order %s", item_id, order_model.order_id)
+                success = False
+        return success
+
     def notify_item_completed(self, order_model: Order, contract: Contract, raw_order, bill_settled: bool = False):
         extra_char = self._payment_characteristics(order_model, contract)
         # Get product offering
@@ -581,6 +597,11 @@ class OrderingManager:
                         self._settle_semi_bill(contract)
                     return
 
+        self._activate_automatic_item(order_model, contract, raw_order, offering_info, extra_char)
+
+    def _activate_automatic_item(
+        self, order_model: Order, contract: Contract, raw_order: dict, offering_info: dict, extra_char: list
+    ):
         item_states = {
             "unchecked": 0,
             "acknowledged": 0,

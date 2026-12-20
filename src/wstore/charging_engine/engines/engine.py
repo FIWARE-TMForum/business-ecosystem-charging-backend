@@ -77,10 +77,11 @@ class Engine:
         try:
             # The billing engine processes the products one by one
             transactions = []
+            free_item_ids = []
             billing_client = BillingClient()
             inventory_client = InventoryClient()
             contracts = self._order.contracts if related_contract is None else related_contract
-            for contract in contracts:
+            for contract in contracts:  # Contracts are only auto and semi procurements
 
                 # TODO: In the future I will transform this _get_item that is O(n^2) to a hashmap o Dict in this case that is O(1) complexity
                 item = self._get_item(contract.item_id, raw_order)
@@ -93,6 +94,14 @@ class Engine:
                 created_product = inventory_client.create_product(product_model) if related_contract is None else inventory_client.get_product(contract.product_id)
                 contract.product_id = created_product["id"]
                 logger.debug(f"contract: {contract.product_id}")
+
+                if self.is_free(contract.prd_after_paid["product_price"], acbr_models):
+                    if related_contract is not None:
+                        contract.applied_rates = []
+                        contract.customer_bill = {}
+                    # Free items are excluded from the payout, so keep their IDs for payment confirmation.
+                    free_item_ids.append(contract.item_id)
+                    continue
 
                 if len(acbr_models) > 0:
                     logger.info("Received acbr models " + json.dumps(acbr_models, default=str))
@@ -145,7 +154,7 @@ class Engine:
             pending_payment = {  # Payment model
                 "transactions": transactions,
                 "concept": 'initial',
-                "free_contracts": [],
+                "free_contracts": free_item_ids,
             }
 
             self._order.pending_payment = pending_payment

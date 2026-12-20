@@ -285,6 +285,10 @@ class PaymentConfirmation(Resource):
             logger.error("reason: %s", e)
             raise PaymentError("Payment accepted the payment but something went wrong during the data processing")
 
+        free_item_ids = (order.pending_payment or {}).get("free_contracts")
+        if free_item_ids and not om.activate_free_contracts(order, raw_order, free_item_ids):
+            return 200, "Payment accepted, but some free products could not be activated."
+
         logger.debug(f"Payment accepted for order {order.order_id}.")
         return 200, "Ok"
 

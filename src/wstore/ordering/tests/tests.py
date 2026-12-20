@@ -1792,6 +1792,44 @@ class NotifyItemCompletedTestCase(TestCase):
         self._billing_client_inst.set_customer_bill.assert_not_called()
         self.assertEqual(notify.call_count, 2)
 
+    def test_manual_completion_preserves_selected_prices_and_characteristics(self):
+        manager = ordering_management.OrderingManager()
+        manager.get_offer_info = MagicMock(return_value=self._offering_manual())
+        ordering_management.Order.objects.filter.return_value = []
+        self._raw_order["orderDate"] = "2026-03-01T00:00:00Z"
+        item = self._raw_order["productOrderItem"][0]
+        item["state"] = "completed"
+        prices = [{"productOfferingPrice": {"id": key}} for key in ("plan", "recurring", "usage")]
+        chars = [{"name": "size", "value": "S"}]
+        self._inventory_client_inst.build_product_model.return_value = {
+            "productPrice": deepcopy(prices), "productCharacteristic": deepcopy(chars)
+        }
+        self._inventory_client_inst.create_product.return_value = {"id": "product"}
+
+        with patch.object(ordering_management.NotificationsHandler, "send_acquired_notification"):
+            manager.process_order_completed(self._raw_order)
+
+        product = self._inventory_client_inst.create_product.call_args[0][0]
+        self.assertEqual(product["productPrice"], prices)
+        self.assertEqual(product["productCharacteristic"], chars)
+        self._inventory_client_inst.activate_product.assert_called_once_with("product")
+
+    def test_inventory_values_are_replaced_only_with_saved_contract_data(self):
+        manager = ordering_management.OrderingManager()
+        saved = {"product_characteristic": [{"name": "size", "value": "S"}], "product_price": [{"id": "new"}]}
+        existing = {"productCharacteristic": [{"name": "size", "value": "M"}], "productPrice": [{"id": "old"}]}
+        payment = {"name": "paymentPreAuthorizationId", "value": "ref"}
+        for data in (None, {}, saved):
+            with self.subTest(data=data):
+                self._contract.prd_after_paid = data
+                self._inventory_client_inst.get_product_for_patch.return_value = deepcopy(existing)
+                manager.complete_inventory_product(self._raw_order, {}, {}, extra_char=[payment], contract=self._contract)
+                product = self._inventory_client_inst.patch_product.call_args[0][1]
+                self.assertEqual(product["productPrice"], saved["product_price"] if data else existing["productPrice"])
+                self.assertCountEqual(product["productCharacteristic"], [
+                    payment, {"name": "size", "value": "S" if data else "M"}
+                ])
+
     def test_seller_completion_reuses_a_manual_product_awaiting_activation(self):
         manager, product = self._prepare_activation_completion("manual")
         ordering_management.Order.objects.filter.return_value = []
@@ -1920,6 +1958,71 @@ class NotifyItemCompletedTestCase(TestCase):
             manager.notify_completed(self._raw_order)
         else:
             manager.notify_item_completed(self._order_model, self._contract, self._raw_order, bill_settled=False)
+
+    def test_free_activation_keeps_selected_data_without_payment_characteristics(self):
+        manager = ordering_management.OrderingManager()
+        manager.activate_product = MagicMock()
+        item = self._raw_order["productOrderItem"][0]
+        item["productOffering"]["href"] = "offering_1"
+        self._raw_order["productOrderItem"].append({"id": "paid", "state": "completed"})
+        self._response.json.return_value = self._offering_automatic()
+        self._contract.customer_bill = {}
+        self._contract.processed = False
+        self._contract.product_id = "product_123"
+        chars = [{"name": "size", "value": "S"}]
+        prices = [{"productOfferingPrice": {"id": key}} for key in ("plan", "zero")]
+        self._contract.prd_after_paid = {"product_characteristic": chars, "product_price": prices}
+        self._order_model.get_item_contract.return_value = self._contract
+        self._inventory_client_inst.get_product_for_patch.return_value = {}
+        product = {"id": "product_123"}
+        self._inventory_client_inst.patch_product.return_value = product
+
+        with patch.object(ordering_management.NotificationsHandler, "send_acquired_notification") as notify:
+            self.assertTrue(manager.activate_free_contracts(self._order_model, self._raw_order, ["item_1"]))
+
+        self._inventory_client_inst.patch_product.assert_called_once_with(
+            "product_123", {"productCharacteristic": chars, "productPrice": prices}
+        )
+        self._billing_client_inst.set_customer_bill.assert_not_called()
+        self.on_product_activation.assert_called_once_with(product, self._raw_order, self._contract)
+        manager.activate_product.assert_called_once_with(self._raw_order["id"], product)
+        self._order_model.mark_contract_as_processed.assert_called_once_with("item_1")
+        self._ordering_client_inst.update_items_state.assert_called_once_with(
+            self._raw_order, "completed", items=[item], root_state="completed"
+        )
+        notify.assert_called_once()
+
+    def test_free_activation_skips_semi_processed_and_terminal_items(self):
+        manager, _ = self._prepare_activation_completion("payment-automatic")
+        self._contract.processed = False
+        processed = MagicMock(item_id="processed", processed=True)
+        self._order_model.get_item_contract.side_effect = [self._contract, processed]
+        items = self._raw_order["productOrderItem"]
+        items.append({"id": "processed", "state": "inProgress"})
+        items.extend({"id": state, "state": state} for state in ("completed", "failed", "cancelled"))
+
+        self.assertTrue(manager.activate_free_contracts(self._order_model, self._raw_order, [i["id"] for i in items]))
+
+        manager.complete_inventory_product.assert_not_called()
+        self._order_model.mark_contract_as_processed.assert_not_called()
+        self._ordering_client_inst.update_items_state.assert_not_called()
+
+    def test_free_activation_continues_after_an_item_fails(self):
+        manager, product = self._prepare_activation_completion()
+        self._contract.customer_bill = {}
+        self._contract.processed = False
+        self._order_model.get_item_contract.side_effect = [OrderingError("Missing contract"), self._contract]
+        self._raw_order["productOrderItem"].append({"id": "missing", "state": "inProgress"})
+
+        with self.assertLogs("wstore.default_logger", level="ERROR"), patch.object(
+            ordering_management.NotificationsHandler, "send_acquired_notification"
+        ):
+            self.assertFalse(manager.activate_free_contracts(self._order_model, self._raw_order, ["missing", "item_1"]))
+
+        manager.activate_product.assert_called_once_with(self._raw_order["id"], product)
+        self._ordering_client_inst.update_items_state.assert_called_once_with(
+            self._raw_order, "completed", items=[self._raw_order["productOrderItem"][0]], root_state="inProgress"
+        )
 
     def test_batch_passes_each_product_and_contract_to_dispatcher(self):
         manager, first = self._prepare_activation_completion()
