@@ -21,6 +21,7 @@
 import uuid
 import requests
 import json
+from decimal import Decimal, InvalidOperation
 
 from django.db.utils import DatabaseError
 from django.conf import settings
@@ -41,6 +42,27 @@ class Engine:
         items = [item for item in raw_order["productOrderItem"] if item["id"] == item_id]
 
         return items[0] if items else None
+
+    @staticmethod
+    def is_free(product_prices: list, acbr_models: list) -> bool:
+        if not product_prices:
+            return not acbr_models
+
+        # Inventory includes the plan reference followed by its components.
+        if len(product_prices) > 2 or len(acbr_models) != 1:
+            return False
+
+        rate = acbr_models[0]
+        rate_type = rate.get("appliedBillingRateType") or rate.get("type") or ""
+        if rate_type.lower() != "one time":
+            return False
+
+        try:
+            excluded = rate["taxExcludedAmount"]
+            included = rate.get("taxIncludedAmount", excluded)
+            return Decimal(str(excluded["value"])) == 0 and Decimal(str(included["value"])) == 0
+        except (KeyError, TypeError, InvalidOperation):
+            return False
 
     def end_charging(self, transactions, free_contracts, concept):
         # set the order as paid

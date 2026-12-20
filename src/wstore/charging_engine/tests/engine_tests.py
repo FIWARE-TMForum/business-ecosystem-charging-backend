@@ -64,6 +64,41 @@ class EngineTestCase(TestCase):
 
         self.assertEqual(result, {"id": "1", "value": "a"})
 
+    def test_is_free_without_prices(self):
+        self.assertTrue(Engine.is_free([], []))
+
+    def test_plan_without_rates_is_not_free(self):
+        self.assertFalse(Engine.is_free([{"productOfferingPrice": {"id": "plan"}}], []))
+
+    @parameterized.expand([
+        ("local_zero", {
+            "appliedBillingRateType": "one time",
+            "taxExcludedAmount": {"value": "0.00"},
+            "taxIncludedAmount": {"value": "0.00"},
+        }, True),
+        ("dome_zero", {"type": "One Time", "taxExcludedAmount": {"value": 0}}, True),
+        ("paid", {"type": "one time", "taxExcludedAmount": {"value": "0.01"}}, False),
+        ("recurring", {"appliedBillingRateType": "recurring"}, False),
+        ("usage", {"appliedBillingRateType": "usage"}, False),
+        ("prepaid", {"type": "recurring-prepaid", "taxExcludedAmount": {"value": 0}}, False),
+        ("missing_amount", {"type": "one time"}, False),
+        ("invalid_amount", {"type": "one time", "taxExcludedAmount": {"value": "invalid"}}, False),
+        ("nonzero_total", {
+            "type": "one time",
+            "taxExcludedAmount": {"value": 0},
+            "taxIncludedAmount": {"value": 1},
+        }, False),
+    ])
+    def test_is_free_with_one_rate(self, name, rate, expected):
+        prices = [{"productOfferingPrice": {"id": "plan"}}, {"productOfferingPrice": {"id": "component"}}]
+        self.assertEqual(Engine.is_free(prices, [rate]), expected)
+
+    def test_multiple_components_are_not_free(self):
+        prices = [{"productOfferingPrice": {"id": price_id}} for price_id in ("plan", "one-time", "recurring")]
+        zero = {"type": "one time", "taxExcludedAmount": {"value": 0}}
+        self.assertFalse(Engine.is_free(prices, [zero]))
+        self.assertFalse(Engine.is_free(prices, [zero, {"appliedBillingRateType": "recurring"}]))
+
     def test_resolve_charging_initial(self):
         engine = Engine(MagicMock())
         engine.process_initial_charging = MagicMock(return_value="http://checkout")
