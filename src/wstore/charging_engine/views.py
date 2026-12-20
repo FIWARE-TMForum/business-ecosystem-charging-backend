@@ -269,7 +269,7 @@ class PaymentConfirmation(Resource):
                         if not pre_value or "_lock" in pre_value and pre_value["_lock"]:
                             raise PaymentTimeoutError("The timeout set to process the payment has finished")
                         try:
-                            om.notify_item_completed(order, contract, raw_order)
+                            om.notify_item_completed(order, contract, raw_order, bill_settled=False)
                         finally:
                             db.wstore_order.find_one_and_update({"order_id": reference}, {"$set": {"_lock": False}}) # _lock is set to false
                     logger.info("processed transaction")

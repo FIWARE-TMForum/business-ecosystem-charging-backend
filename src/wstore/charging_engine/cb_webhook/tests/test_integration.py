@@ -255,7 +255,7 @@ class SettledBillRenewalTestCase(SimpleTestCase):
         self.contract.processed = False
         self.manager.complete_cb_webhook('initial-bill')
         self.manager.notify_item_completed.assert_called_once_with(
-            self.order, self.contract, self.OrderingClient.return_value.get_order.return_value
+            self.order, self.contract, self.OrderingClient.return_value.get_order.return_value, bill_settled=True
         )
         self.on_product_renewal.assert_not_called()
         self.BillingClient.assert_not_called()

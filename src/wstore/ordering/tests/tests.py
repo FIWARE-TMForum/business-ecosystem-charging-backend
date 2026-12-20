@@ -1568,7 +1568,8 @@ class NotifyItemCompletedTestCase(TestCase):
         ordering_manager.notify_item_completed(
             self._order_model,
             self._contract,
-            self._raw_order
+            self._raw_order,
+            bill_settled=False
         )
 
         # Verify offering was fetched
@@ -1640,7 +1641,8 @@ class NotifyItemCompletedTestCase(TestCase):
         ordering_manager.notify_item_completed(
             self._order_model,
             self._contract,
-            self._raw_order
+            self._raw_order,
+            bill_settled=False
         )
 
         # Verify internal bill was NOT updated
@@ -1703,7 +1705,30 @@ class NotifyItemCompletedTestCase(TestCase):
             {"id": "product_123", "productOffering": {"id": "offering_1"}}
         )
 
-    def test_process_order_completed_settles_only_external_bills(self):
+    def test_semi_payment_settles_only_external_bills_before_seller_completion(self):
+        manager, _ = self._prepare_activation_completion("payment-automatic")
+        for bill in ({"id": "cb_internal", "internal": True}, {}, {"id": "cb_456"}):
+            self._contract.customer_bill = bill
+            manager.notify_item_completed(self._order_model, self._contract, self._raw_order, bill_settled=False)
+        self._billing_client_inst.set_customer_bill.assert_called_once_with("settled", "cb_456")
+        manager.activate_product.assert_not_called()
+        manager.complete_inventory_product.assert_not_called()
+
+    def test_semi_settled_webhook_does_not_patch_the_bill_again(self):
+        manager, _ = self._prepare_activation_completion("payment-automatic")
+        manager.notify_item_completed(self._order_model, self._contract, self._raw_order, bill_settled=True)
+        self._order_model.mark_contract_as_processed.assert_called_once_with("item_1")
+        self._billing_client_inst.set_customer_bill.assert_not_called()
+
+    def test_semi_billing_error_does_not_fail_confirmed_payment(self):
+        manager, _ = self._prepare_activation_completion("payment-automatic")
+        self._billing_client_inst.set_customer_bill.side_effect = ordering_management.RequestException()
+        with self.assertLogs("wstore.default_logger", level="ERROR"):
+            manager.notify_item_completed(self._order_model, self._contract, self._raw_order, bill_settled=False)
+        self._order_model.mark_contract_as_processed.assert_called_once_with("item_1")
+        manager.activate_product.assert_not_called()
+
+    def test_process_order_completed_activates_semi_items_without_settling_bills(self):
         manager, recurring_product = self._prepare_activation_completion("payment-automatic")
         ordering_management.Order.objects.filter.return_value = [self._order_model]
         self._contract.customer_bill = {"id": "cb_internal", "internal": True}
@@ -1716,7 +1741,7 @@ class NotifyItemCompletedTestCase(TestCase):
         with patch.object(ordering_management.NotificationsHandler, "send_acquired_notification"):
             manager.process_order_completed(self._raw_order)
 
-        self._billing_client_inst.set_customer_bill.assert_called_once_with("settled", "cb_456")
+        self._billing_client_inst.set_customer_bill.assert_not_called()
         self.assertEqual(
             [call(self._raw_order["id"], recurring_product), call(self._raw_order["id"], paid_product)],
             manager.activate_product.call_args_list,
@@ -1764,7 +1789,7 @@ class NotifyItemCompletedTestCase(TestCase):
         self.assertEqual(manager.activate_product.call_args_list, [
             call(self._raw_order["id"], semi), call(self._raw_order["id"], other)
         ])
-        self._billing_client_inst.set_customer_bill.assert_called_once_with("settled", "cb_123")
+        self._billing_client_inst.set_customer_bill.assert_not_called()
         self.assertEqual(notify.call_count, 2)
 
     def test_seller_completion_reuses_a_manual_product_awaiting_activation(self):
@@ -1802,7 +1827,7 @@ class NotifyItemCompletedTestCase(TestCase):
             manager.activate_product.assert_called_once_with(self._raw_order["id"], product)
             self._billing_client_inst.set_customer_bill.assert_not_called()
             self._order_model.sales_ids = ["sale_123"]
-            manager.notify_item_completed(self._order_model, self._contract, self._raw_order)
+            manager.notify_item_completed(self._order_model, self._contract, self._raw_order, bill_settled=False)
 
         manager.activate_product.assert_called_once()
         notify.assert_called_once()
@@ -1836,7 +1861,8 @@ class NotifyItemCompletedTestCase(TestCase):
         ordering_manager.notify_item_completed(
             self._order_model,
             self._contract,
-            self._raw_order
+            self._raw_order,
+            bill_settled=False
         )
 
         # Verify billing was NOT called (no id)
@@ -1893,7 +1919,7 @@ class NotifyItemCompletedTestCase(TestCase):
         if path == "batch":
             manager.notify_completed(self._raw_order)
         else:
-            manager.notify_item_completed(self._order_model, self._contract, self._raw_order)
+            manager.notify_item_completed(self._order_model, self._contract, self._raw_order, bill_settled=False)
 
     def test_batch_passes_each_product_and_contract_to_dispatcher(self):
         manager, first = self._prepare_activation_completion()
@@ -2470,14 +2496,14 @@ class PurchaseNotificationTriggersTestCase(SimpleTestCase):
                         if path == "batch":
                             manager.notify_completed(self.order)
                         else:
-                            manager.notify_item_completed(local_order, contract, self.order)
+                            manager.notify_item_completed(local_order, contract, self.order, bill_settled=False)
                     notify.assert_not_called()
                     self.assertEqual(failure, sequence.mock_calls[-1][0])
                 else:
                     if path == "batch":
                         manager.notify_completed(self.order)
                     else:
-                        manager.notify_item_completed(local_order, contract, self.order)
+                        manager.notify_item_completed(local_order, contract, self.order, bill_settled=False)
                     expected = ["activate", "processed", "update_items"]
                     if path == "batch":
                         expected.append("update_order")

@@ -25,6 +25,7 @@ from logging import getLogger
 
 import requests
 from django.conf import settings
+from requests.exceptions import RequestException
 
 from wstore.admin.users.notification_handler import NotificationsHandler
 from wstore.charging_engine.charging.billing_client import BillingClient
@@ -544,7 +545,7 @@ class OrderingManager:
             extra_char.append({"name": attr_name, "value": sale_id})
         return extra_char
 
-    def notify_item_completed(self, order_model: Order, contract: Contract, raw_order):
+    def notify_item_completed(self, order_model: Order, contract: Contract, raw_order, bill_settled: bool = False):
         extra_char = self._payment_characteristics(order_model, contract)
         # Get product offering
         offering_info = self.get_offer_info_by_item_id(contract.item_id)
@@ -574,8 +575,10 @@ class OrderingManager:
                             ]
                             if additions:
                                 inventory.patch_product(contract.product_id, {"productCharacteristic": chars + additions})
-                        self._settle_semi_bill(contract)
                     order_model.mark_contract_as_processed(contract.item_id)
+                    # Update the billing for automatic payment
+                    if mode == "payment-automatic" and not bill_settled:
+                        self._settle_semi_bill(contract)
                     return
 
         item_states = {
@@ -680,7 +683,7 @@ class OrderingManager:
                     return
 
                 order = self.ordering_client.get_order(order_model.order_id)
-                self.notify_item_completed(order_model, contract, order)
+                self.notify_item_completed(order_model, contract, order, bill_settled=True)
             finally:
                 if order_model is not None:
                     db.wstore_order.find_one_and_update({"_id": order_model.pk}, {"$set": {"_lock": False}})
@@ -689,8 +692,11 @@ class OrderingManager:
         logger.info("updating cb")
         # TODO: propagate currency unit through the contract; TBD if it is needed or not
         item_cb = contract.customer_bill
-        if "id" in item_cb and not item_cb.get("internal", False):
-            BillingClient().set_customer_bill("settled", item_cb["id"])
+        if item_cb.get("id") and not item_cb.get("internal", False):
+            try:
+                BillingClient().set_customer_bill("settled", item_cb["id"])
+            except RequestException:
+                logger.exception("Payment confirmed but could not settle customer bill %s", item_cb["id"])
 
     def process_order_completed(self, raw_order_only_completed, products=()): # for manual procurement
         # TBD: It is easy to set a checking that only allows activation of product if it was paid previously
@@ -732,9 +738,6 @@ class OrderingManager:
                 product = self.complete_inventory_product(
                     raw_order_only_completed, orderItem, offering_info, extra_char=extra_char, contract=contract
                 )
-                # Update the billing for automatic payment
-                if contract.processed:
-                    self._settle_semi_bill(contract)
                 self._activate_order_product(raw_order_only_completed, product)
             else:
                 # Activate product for manual payment

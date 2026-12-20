@@ -1510,7 +1510,9 @@ class PaymentConfirmationTestCase(TestCase):
             self._order_inst.get_contract_by_cb_id.assert_called_once_with("cb-123")
 
             # Verify OrderingManager.notify_item_completed was called
-            self._ordering_manager_inst.notify_item_completed.assert_called_once()
+            self._ordering_manager_inst.notify_item_completed.assert_called_once_with(
+                self._order_inst, self._order_inst.get_contract_by_cb_id.return_value, self._raw_order, bill_settled=False
+            )
 
             # self.assertEquals(
             #     [call(self._raw_order, "completed", completed)],
