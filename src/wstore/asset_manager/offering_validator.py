@@ -19,6 +19,7 @@
 # You should have received a copy of the GNU Affero General Public License
 # along with this program.  If not, see <http://www.gnu.org/licenses/>.
 
+import re
 from decimal import Decimal, InvalidOperation
 from logging import getLogger
 
@@ -58,12 +59,15 @@ class OfferingValidator(CatalogValidator):
             raise ValueError("Unrecognized currency: " + price["unit"])
 
         try:
-            amount = Decimal(str(price["value"]))
+            value = price["value"]
+            amount = Decimal(str(value))
         except (KeyError, InvalidOperation) as exc:
             raise ValueError("Invalid price, expected a numeric value.") from exc
 
         if not amount.is_finite() or amount < Decimal("0"):
             raise ValueError("Invalid price, expected a finite non-negative value.")
+        if amount == 0 and isinstance(value, str) and not re.fullmatch(r"0+(\.0+)?", value.strip()):
+            raise ValueError("Invalid price, expected a decimal zero.")
         return amount
 
     def _is_same_value(self, value_use_value_item, value_use_id, prd_char_value, anti_collision: dict):

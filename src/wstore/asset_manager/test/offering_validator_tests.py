@@ -96,7 +96,7 @@ class OfferingPricingTests(SimpleTestCase):
         self.assertEqual(expected, self.pricing(offering, prices, product))
         self.assertEqual(len(prices), self.validator._catalog.get_price.call_count)
 
-    @parameterized.expand([("with_profile", 0), ("without_profile", "0.00")])
+    @parameterized.expand([("with_profile", 0), ("without_profile", "0.00"), ("padded_zero", " 00.00 ")])
     def test_free_price_plan(self, name, value):
         plan = deepcopy(data.PROFILE_PLAN_MULTIPLE)
         plan["bundledPopRelationship"] = plan["bundledPopRelationship"][:1]
@@ -139,6 +139,12 @@ class OfferingPricingTests(SimpleTestCase):
         ("recurring", "recurring", 0),
         ("prepaid", "recurring-prepaid", 0),
         ("negative", "one time", -1),
+        ("zero_with_underscore", "one time", "0_0"),
+        ("zero_with_exponent", "one time", "0e0"),
+        ("negative_zero", "one time", "-0"),
+        ("positive_sign_zero", "one time", "+0"),
+        ("zero_without_integer", "one time", ".0"),
+        ("zero_without_fraction", "one time", "0."),
         ("null", "one time", None),
         ("false", "one time", False),
         ("true", "one time", True),
@@ -148,8 +154,9 @@ class OfferingPricingTests(SimpleTestCase):
     ])
     def test_invalid_component_amounts(self, name, price_type, value):
         component = dict(data.PRICE_COMPONENT_1, priceType=price_type, price={"unit": "EUR", "value": value})
+        plan = dict(data.PROFILE_PLAN_MULTIPLE, bundledPopRelationship=[{"id": component["id"]}])
         with self.assertRaisesRegex(ValueError, "Invalid price"):
-            self.pricing(data.BASE_OFFERING, [data.PROFILE_PLAN_MULTIPLE, component], data.PROFILE_PROD_SPEC)
+            self.pricing(data.BASE_OFFERING, [plan, component], data.PROFILE_PROD_SPEC)
 
     def test_missing_price_value(self):
         with self.assertRaisesRegex(ValueError, "Invalid price"):
