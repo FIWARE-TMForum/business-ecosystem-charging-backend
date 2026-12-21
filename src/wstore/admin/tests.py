@@ -23,6 +23,7 @@ import smtplib
 import ssl
 
 from mock import MagicMock, patch
+from parameterized import parameterized
 from django.conf import settings
 from django.core.exceptions import ImproperlyConfigured
 from django.test import TestCase, override_settings
@@ -69,6 +70,7 @@ class AdminViewTestCase(TestCase):
             "technical": "technical@example.org",
             "onboarding": "onboarding@example.org",
             "legal": "legal@example.org",
+            "compliance": "compliance@example.org",
         }
         destinations.update(overrides)
         return destinations
@@ -257,6 +259,22 @@ class AdminViewTestCase(TestCase):
         self._email_instance.send_custom_email.assert_not_called()
         views.build_response.assert_called_once_with(request, 400, "The provided data is not a valid JSON object")
 
+    def test_configured_notifications_api_rejects_compliance_support_type(self):
+        email_config = MagicMock()
+        email_config.contact_us_compliance = "compliance@example.org"
+        views.EmailConfig.objects.first.return_value = email_config
+        request = self._mock_request({
+            "message": "Test message",
+            "subject": "Test subject",
+            "supportType": "compliance",
+        })
+
+        api = views.ConfiguredNotificationCollection(permitted_methods=("POST",))
+        api.create(request)
+
+        self._email_instance.send_custom_email.assert_not_called()
+        views.build_response.assert_called_once_with(request, 400, "The provided data is not a valid JSON object")
+
     def test_configured_notifications_api_missing_configuration(self):
         views.EmailConfig.objects.first.return_value = None
         request = self._mock_request({
@@ -271,6 +289,206 @@ class AdminViewTestCase(TestCase):
         self._email_instance.send_custom_email.assert_not_called()
         views.build_response.assert_called_once_with(request, 500, "Contact-us notification configuration is not set")
 
+    def _compliance_config(self, compliance="compliance@example.org"):
+        email_config = MagicMock()
+        email_config.contact_us_compliance = compliance
+        views.EmailConfig.objects.first.return_value = email_config
+        return email_config
+
+    def _mock_provider(self, email="provider@example.org"):
+        response = MagicMock()
+        contact_medium = []
+        if email is not None:
+            contact_medium.append({"mediumType": "Email", "characteristic": {"emailAddress": email}})
+
+        response.json.return_value = {
+            "id": "urn:organization:1",
+            "tradingName": "Provider <Inc>",
+            "contactMedium": contact_medium,
+        }
+        views.requests.get.return_value = response
+
+    def _compliance_request(self, **overrides):
+        body = {
+            "recipient": "urn:organization:1",
+            "product": {"id": "urn:product:1", "name": "My <Product>"},
+        }
+        body.update(overrides)
+        return self._mock_request(body)
+
+    def test_compliance_notification_sends_to_compliance_team_and_provider(self):
+        self._compliance_config()
+        self._mock_provider()
+        request = self._compliance_request()
+
+        views.ComplianceNotificationCollection(permitted_methods=("POST",)).create(request)
+
+        calls = self._email_instance.send_custom_email.call_args_list
+        self.assertEqual(2, len(calls))
+
+        recipient, subject, message = calls[0][0]
+        self.assertEqual("compliance@example.org", recipient)
+        self.assertEqual("New compliance validation request", subject)
+        self.assertIn("My &lt;Product&gt; [urn:product:1]", message)
+        self.assertIn("Provider &lt;Inc&gt;", message)
+        self.assertIn("provider@example.org", message)
+
+        recipient, subject, message = calls[1][0]
+        self.assertEqual("provider@example.org", recipient)
+        self.assertEqual("Compliance validation request received", subject)
+        self.assertIn("Dear partner", message)
+        self.assertIn("My &lt;Product&gt; [urn:product:1]", message)
+        self.assertIn("DOME compliance validation team", message)
+        self.assertIn("mailto:compliance@example.org", message)
+
+        views.build_response.assert_called_once_with(request, 200, "Notification sent successfully")
+
+    def test_compliance_notification_product_reference_falls_back_to_id(self):
+        self._compliance_config()
+        self._mock_provider()
+        request = self._compliance_request(product={"id": "urn:product:1"})
+
+        views.ComplianceNotificationCollection(permitted_methods=("POST",)).create(request)
+
+        message = self._email_instance.send_custom_email.call_args_list[1][0][2]
+        self.assertIn("<b>urn:product:1</b>", message)
+        views.build_response.assert_called_once_with(request, 200, "Notification sent successfully")
+
+    @parameterized.expand([
+        ("missing_recipient", {"recipient": None}),
+        ("empty_recipient", {"recipient": " "}),
+        ("missing_product", {"product": None}),
+        ("product_not_object", {"product": "urn:product:1"}),
+        ("product_without_reference", {"product": {"description": "No id or name"}}),
+        ("product_invalid_name", {"product": {"name": 3}}),
+    ])
+    def test_compliance_notification_invalid_body(self, name, overrides):
+        self._compliance_config()
+        self._mock_provider()
+        body = {
+            "recipient": "urn:organization:1",
+            "product": {"id": "urn:product:1"},
+        }
+        body.update({k: v for k, v in overrides.items() if v is not None})
+        for key in [k for k, v in overrides.items() if v is None]:
+            del body[key]
+
+        request = self._mock_request(body)
+        views.ComplianceNotificationCollection(permitted_methods=("POST",)).create(request)
+
+        self._email_instance.send_custom_email.assert_not_called()
+        views.build_response.assert_called_once_with(request, 400, "The provided data is not a valid JSON object")
+
+    def _assert_only_provider_notified(self, request):
+        calls = self._email_instance.send_custom_email.call_args_list
+        self.assertEqual(1, len(calls))
+
+        recipient, subject, message = calls[0][0]
+        self.assertEqual("provider@example.org", recipient)
+        self.assertEqual("Compliance validation request received", subject)
+        self.assertIn("Dear partner", message)
+        self.assertNotIn("mailto:", message)
+        views.build_response.assert_called_once_with(request, 200, "Notification sent to the provider only")
+
+    def _assert_only_compliance_notified(self, request):
+        calls = self._email_instance.send_custom_email.call_args_list
+        self.assertEqual(1, len(calls))
+
+        recipient, subject, message = calls[0][0]
+        self.assertEqual("compliance@example.org", recipient)
+        self.assertEqual("New compliance validation request", subject)
+        self.assertIn("the provider has not been notified", message)
+        views.build_response.assert_called_once_with(
+            request, 200, "Notification sent to the compliance team only"
+        )
+
+    def test_compliance_notification_missing_configuration_still_notifies_provider(self):
+        views.EmailConfig.objects.first.return_value = None
+        self._mock_provider()
+        request = self._compliance_request()
+
+        views.ComplianceNotificationCollection(permitted_methods=("POST",)).create(request)
+
+        self._assert_only_provider_notified(request)
+
+    def test_compliance_notification_missing_compliance_recipient_still_notifies_provider(self):
+        self._compliance_config(compliance="")
+        self._mock_provider()
+        request = self._compliance_request()
+
+        views.ComplianceNotificationCollection(permitted_methods=("POST",)).create(request)
+
+        self._assert_only_provider_notified(request)
+
+    def test_compliance_notification_compliance_email_error_still_notifies_provider(self):
+        self._compliance_config()
+        self._mock_provider()
+        self._email_instance.send_custom_email.side_effect = [Exception("Email service error"), None]
+        request = self._compliance_request()
+
+        views.ComplianceNotificationCollection(permitted_methods=("POST",)).create(request)
+
+        calls = self._email_instance.send_custom_email.call_args_list
+        self.assertEqual(2, len(calls))
+        self.assertEqual("compliance@example.org", calls[0][0][0])
+        self.assertEqual("provider@example.org", calls[1][0][0])
+        self.assertIn("mailto:compliance@example.org", calls[1][0][2])
+        views.build_response.assert_called_once_with(request, 200, "Notification sent to the provider only")
+
+    def test_compliance_notification_party_not_found_still_notifies_compliance(self):
+        self._compliance_config()
+        views.requests.get.side_effect = Exception("Not found")
+        request = self._compliance_request()
+
+        views.ComplianceNotificationCollection(permitted_methods=("POST",)).create(request)
+
+        self._assert_only_compliance_notified(request)
+        self.assertIn("urn:organization:1", self._email_instance.send_custom_email.call_args[0][2])
+
+    def test_compliance_notification_provider_without_email_still_notifies_compliance(self):
+        self._compliance_config()
+        self._mock_provider(email=None)
+        request = self._compliance_request()
+
+        views.ComplianceNotificationCollection(permitted_methods=("POST",)).create(request)
+
+        self._assert_only_compliance_notified(request)
+        self.assertIn("Provider &lt;Inc&gt;", self._email_instance.send_custom_email.call_args[0][2])
+
+    def test_compliance_notification_provider_email_error_reports_compliance_only(self):
+        self._compliance_config()
+        self._mock_provider()
+        self._email_instance.send_custom_email.side_effect = [None, Exception("Email service error")]
+        request = self._compliance_request()
+
+        views.ComplianceNotificationCollection(permitted_methods=("POST",)).create(request)
+
+        self.assertEqual(2, self._email_instance.send_custom_email.call_count)
+        views.build_response.assert_called_once_with(
+            request, 200, "Notification sent to the compliance team only"
+        )
+
+    def test_compliance_notification_nothing_sent(self):
+        self._compliance_config()
+        self._mock_provider()
+        self._email_instance.send_custom_email.side_effect = Exception("Email service error")
+        request = self._compliance_request()
+
+        views.ComplianceNotificationCollection(permitted_methods=("POST",)).create(request)
+
+        self.assertEqual(2, self._email_instance.send_custom_email.call_count)
+        views.build_response.assert_called_once_with(request, 500, "Error sending notification email")
+
+    def test_compliance_notification_no_recipients_available(self):
+        self._compliance_config(compliance="")
+        self._mock_provider(email=None)
+        request = self._compliance_request()
+
+        views.ComplianceNotificationCollection(permitted_methods=("POST",)).create(request)
+
+        self._email_instance.send_custom_email.assert_not_called()
+        views.build_response.assert_called_once_with(request, 500, "Error sending notification email")
+
     def test_notification_config_read_includes_contact_us_destinations(self):
         email_config = MagicMock()
         email_config.smtp_server = "smtp.example.org"
@@ -281,6 +499,7 @@ class AdminViewTestCase(TestCase):
         email_config.contact_us_technical = "technical@example.org"
         email_config.contact_us_onboarding = "onboarding@example.org"
         email_config.contact_us_legal = "legal@example.org"
+        email_config.contact_us_compliance = "compliance@example.org"
 
         views.EmailConfig.objects.first.return_value = email_config
 
@@ -353,6 +572,7 @@ class AdminViewTestCase(TestCase):
         NOTIFICATION_RECIPIENT_EMAIL_TECHNICAL="technical@example.org",
         NOTIFICATION_RECIPIENT_EMAIL_ONBOARDING="",
         NOTIFICATION_RECIPIENT_EMAIL_LEGAL="legal@example.org",
+        NOTIFICATION_RECIPIENT_EMAIL_COMPLIANCE="compliance@example.org",
     )
     @patch.object(email_config, "EmailConfig")
     def test_notification_config_get_persists_and_returns_environment_defaults(self, model):
@@ -364,6 +584,7 @@ class AdminViewTestCase(TestCase):
             "contact_us_technical": "technical@example.org",
             "contact_us_onboarding": "support@example.org",
             "contact_us_legal": "legal@example.org",
+            "contact_us_compliance": "compliance@example.org",
         }
         config = MagicMock(**defaults)
         model.objects.get_or_create.return_value = (config, True)

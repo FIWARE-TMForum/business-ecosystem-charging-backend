@@ -172,6 +172,10 @@ urlpatterns = [
         admin_views.ConfiguredNotificationCollection(permitted_methods=("POST",)),
     ),
     url(
+        r"^charging/api/orderManagement/notify/compliance/?$",
+        admin_views.ComplianceNotificationCollection(permitted_methods=("POST",)),
+    ),
+    url(
         r"^charging/api/orderManagement/notify/config/test/?$",
         admin_views.NotificationConfigConnectionTest(permitted_methods=("POST",)),
     ),

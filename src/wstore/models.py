@@ -39,6 +39,7 @@ class EmailConfig(models.Model):
     contact_us_technical = models.CharField(max_length=100, blank=True, default="")
     contact_us_onboarding = models.CharField(max_length=100, blank=True, default="")
     contact_us_legal = models.CharField(max_length=100, blank=True, default="")
+    contact_us_compliance = models.CharField(max_length=100, blank=True, default="")
 
 
 class Context(models.Model):
