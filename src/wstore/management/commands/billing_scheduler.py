@@ -31,6 +31,7 @@ from wstore.charging_engine.engines.local_engine import LocalEngine
 from wstore.charging_engine.pricing_engine import PriceEngine
 from wstore.charging_engine.utils import to_utc_z, utc_z_to_dt
 from wstore.ordering.inventory_client import InventoryClient
+from wstore.store_commons.product_catalog import ProductCatalog
 
 logger = getLogger("wstore.default_logger")
 
@@ -50,6 +51,21 @@ class Command(BaseCommand):
         self._usage_client = UsageClient()
         self._inventory_client = InventoryClient()
         self._local_engine = LocalEngine(None)
+        self._catalog = ProductCatalog()
+        self._procurement_by_offering_id = {}
+
+    def _get_procurement_mode(self, product):
+        ref = product["productOffering"]
+        offering_id = ref.get("id") or ref["href"]
+        if offering_id not in self._procurement_by_offering_id:
+            offering = self._catalog.get_offering(offering_id)
+            mode = "manual"
+            for term in offering.get("productOfferingTerm", []):
+                if term.get("name", "").lower() == "procurement" and "description" in term:
+                    mode = term["description"].lower()
+                    break
+            self._procurement_by_offering_id[offering_id] = mode
+        return self._procurement_by_offering_id[offering_id]
 
     def _get_pop_components(self, product_prices):
         components = []
@@ -182,6 +198,9 @@ class Command(BaseCommand):
         if not product.get("productPrice"):
             return
 
+        if self._get_procurement_mode(product) not in ("automatic", "payment-automatic"):
+            return
+
         pop_components = self._get_pop_components(product["productPrice"])
         pops_to_bill, usage_period, pops_to_process = self._get_pops_to_bill(product["id"], pop_components, now, product["startDate"])
 
@@ -238,6 +257,7 @@ class Command(BaseCommand):
         logger.info(f"Running billing scheduler for {now}")
 
         refresh_accounting = has_pull_accounting_plugins()
+        self._procurement_by_offering_id.clear()
 
         offset = 0
         limit = 100

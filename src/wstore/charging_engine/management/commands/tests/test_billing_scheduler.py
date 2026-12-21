@@ -73,6 +73,7 @@ ONETIME_POP = {
 
 PRODUCT = {
     "id": PRODUCT_ID,
+    "productOffering": {"id": "offering-1"},
     "status": "active",
     "startDate": PRODUCT_START_DATE,
     "productPrice": [
@@ -117,6 +118,10 @@ PRICE = {
 }
 
 TODAY = datetime.datetime(2026, 5, 31, tzinfo=datetime.timezone.utc)
+
+
+def offering(mode):
+    return {"productOfferingTerm": [{"name": "Procurement", "description": mode}]}
 
 
 class BillingSchedulerGetPopComponentsTestCase(TestCase):
@@ -269,7 +274,9 @@ class BillingSchedulerProcessProductTestCase(TestCase):
         self.refresh_accounting = refresh_patch.start()
         self.addCleanup(refresh_patch.stop)
 
-        self.command = Command.__new__(Command)
+        self.command = Command()
+        self.command._catalog = MagicMock()
+        self.command._catalog.get_offering.return_value = offering("automatic")
         self.command._inventory_client = MagicMock()
         self.command._billing_client = MagicMock()
         self.command._price_engine = MagicMock()
@@ -288,6 +295,15 @@ class BillingSchedulerProcessProductTestCase(TestCase):
 
         self.command._process_product(product, TODAY, refresh_accounting=True)
 
+        self.command._catalog.get_offering.assert_not_called()
+        self.command._billing_client.create_customer_bill.assert_not_called()
+
+    def test_missing_procurement_defaults_to_manual(self):
+        self.command._catalog.get_offering.return_value = {}
+
+        self.command._process_product(PRODUCT, TODAY, refresh_accounting=True)
+
+        self.command._inventory_client.get_price_component.assert_not_called()
         self.command._billing_client.create_customer_bill.assert_not_called()
 
     def test_skips_product_when_no_pops_to_bill(self):
@@ -385,7 +401,9 @@ class BillingSchedulerFullFlowTestCase(TestCase):
         self.refresh_accounting = refresh_patch.start()
         self.addCleanup(refresh_patch.stop)
 
-        self.command = Command.__new__(Command)
+        self.command = Command()
+        self.command._catalog = MagicMock()
+        self.command._catalog.get_offering.return_value = offering("automatic")
         self.command._inventory_client = MagicMock()
         self.command._billing_client = MagicMock()
         self.command._price_engine = MagicMock()
@@ -498,7 +516,7 @@ class BillingSchedulerHandleTestCase(TestCase):
         self.accounting_enabled = enabled_patch.start()
         self.addCleanup(enabled_patch.stop)
 
-        self.command = Command.__new__(Command)
+        self.command = Command()
         self.command._inventory_client = MagicMock()
         self.command._billing_client = MagicMock()
         self.command._price_engine = MagicMock()
@@ -570,6 +588,7 @@ class BillingSchedulerHandleTestCase(TestCase):
 
 PRODUCT_USAGE_ONLY = {
     "id": PRODUCT_ID,
+    "productOffering": {"id": "offering-1"},
     "status": "active",
     "startDate": PRODUCT_START_DATE,
     "productPrice": [
@@ -597,7 +616,9 @@ class BillingSchedulerSystemTestCase(TestCase):
         from wstore.charging_engine.pricing_engine import PriceEngine
         from wstore.charging_engine.engines.local_engine import LocalEngine
 
-        self.command = Command.__new__(Command)
+        self.command = Command()
+        self.command._catalog = MagicMock()
+        self.command._catalog.get_offering.return_value = offering("automatic")
         self.command._inventory_client = MagicMock()
         self.command._billing_client = MagicMock()
         self.command._usage_client = MagicMock()
@@ -615,6 +636,37 @@ class BillingSchedulerSystemTestCase(TestCase):
 
     def _get_acbr_kwargs(self):
         return self.command._billing_client.create_customer_rate.call_args[1]
+
+    def test_manual_products_skip_recurring_and_usage_billing(self):
+        self.command._catalog.get_offering.return_value = offering("Manual")
+        self.command._inventory_client.get_products.side_effect = [[PRODUCT, {**PRODUCT_USAGE_ONLY, "id": "usage"}]]
+
+        self.command.handle(date="2026-05-31")
+
+        self.command._catalog.get_offering.assert_called_once_with("offering-1")
+        self.command._inventory_client.get_price_component.assert_not_called()
+        self.refresh_accounting.assert_not_called()
+        self.command._usage_client.update_usage_state.assert_not_called()
+        self.command._billing_client.create_customer_rate.assert_not_called()
+        self.command._billing_client.create_customer_bill.assert_not_called()
+
+    def test_mixed_order_only_bills_automatic_and_semi_products(self):
+        products = [
+            {**PRODUCT, "id": mode, "name": "oid-1", "productOffering": {"id": mode}}
+            for mode in ("manual", "automatic", "payment-automatic")
+        ]
+        self.command._inventory_client.get_products.side_effect = [products]
+        self.command._catalog.get_offering.side_effect = offering
+        self.command._inventory_client.get_price_component.side_effect = {
+            BUNDLE_POP_ID: BUNDLE_POP, RECURRING_POP_ID: RECURRING_POP,
+        }.__getitem__
+        self.command._billing_client.get_acbrs.return_value = []
+
+        self.command.handle(date="2026-05-31")
+
+        rates = self.command._billing_client.create_customer_rate.call_args_list
+        self.assertEqual([rate.kwargs["product_id"] for rate in rates], ["automatic", "payment-automatic"])
+        self.assertEqual(self.command._billing_client.create_customer_bill.call_count, 2)
 
     def test_acbr_price_correct_when_usage_matches(self):
         # 20 mins * 0.5 EUR/min = 10.0 EUR, tax 0%
