@@ -142,7 +142,7 @@ class OfferingValidator(CatalogValidator):
                         else:
                             raise ValueError("ProductSpecValueUse refers to non-existing product characteristic value")
 
-    def _validate_price_component(self, price_component, product_spec, anti_collision=None, has_profile=False):
+    def _validate_price_component(self, price_component, product_spec, anti_collision=None, has_profile=False) -> Decimal:
         # validate config profile
         if has_profile and "prodSpecCharValueUse" in price_component and len(price_component["prodSpecCharValueUse"]):
             raise ValueError(
@@ -180,6 +180,7 @@ class OfferingValidator(CatalogValidator):
             raise ValueError("Invalid price, it must be greater than zero.")
 
         self._validate_char_value_use(price_component, product_spec, anti_collision_record=anti_collision)
+        return amount
 
     def _validate_offering_pricing(self, provider, product_offering):
         self._product_spec = None
@@ -229,12 +230,13 @@ class OfferingValidator(CatalogValidator):
                     self._validate_char_value_use(price_model, product_spec)
 
                     # The price plan has the price components linked
-                    [
-                        self._validate_price_component(
+                    components = price_model.get("bundledPopRelationship", [])
+                    for price_comp in components:
+                        amount = self._validate_price_component(
                             self._get_price(price_comp["id"]), product_spec, anti_collision, has_profile
                         )
-                        for price_comp in price_model.get("bundledPopRelationship", [])
-                    ]
+                        if amount == 0 and len(components) > 1:
+                            raise ValueError("A one-time charge of 0 must be the only component in the price plan.")
 
                     if len(anti_collision) != 0:
                         self._check_range_collision(anti_collision)

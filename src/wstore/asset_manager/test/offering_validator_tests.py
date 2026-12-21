@@ -113,6 +113,28 @@ class OfferingPricingTests(SimpleTestCase):
         self.assertEqual(self.validator._catalog.get_price.call_count, 2)
 
     @parameterized.expand([
+        ("zero_first", 0, "recurring", 10),
+        ("zero_last", 1, "usage", 1),
+        ("paid_one_time", 1, "one time", 5),
+        ("two_zeros", 0, "one time", 0),
+    ])
+    def test_zero_one_time_must_be_the_only_component(self, name, zero_index, other_type, other_value):
+        other = dict(data.PRICE_COMPONENT_1, priceType=other_type, price={"unit": "EUR", "value": other_value})
+        components = [other]
+        components.insert(zero_index, dict(data.ZERO_PRICING, isBundle=False))
+
+        with self.assertRaisesRegex(ValueError, "only component"):
+            self.pricing(data.BASE_OFFERING, [data.PROFILE_PLAN_MULTIPLE, *components], data.PROFILE_PROD_SPEC)
+
+    def test_free_and_paid_plans_can_share_an_offering(self):
+        refs = data.PROFILE_PLAN_MULTIPLE["bundledPopRelationship"]
+        free = dict(data.PROFILE_PLAN_MULTIPLE, bundledPopRelationship=refs[:1])
+        paid = dict(data.PROFILE_PLAN_MULTIPLE, id="paid", name="Paid", bundledPopRelationship=refs[1:])
+        prices = [free, dict(data.ZERO_PRICING, isBundle=False), paid, data.PRICE_COMPONENT_2]
+
+        self.assertEqual((False, False), self.pricing(data.BASE_OFFERING_MULTIPLE, prices, data.PROFILE_PROD_SPEC))
+
+    @parameterized.expand([
         ("usage", "usage", 0),
         ("recurring", "recurring", 0),
         ("prepaid", "recurring-prepaid", 0),
