@@ -25,6 +25,7 @@ from parameterized import parameterized
 from mock import MagicMock, patch
 
 from wstore.charging_engine.engines.engine import Engine
+from wstore.ordering.models import Contract
 
 
 RAW_ORDER = {
@@ -63,6 +64,41 @@ class EngineTestCase(TestCase):
         result = engine._get_item("1", raw_order)
 
         self.assertEqual(result, {"id": "1", "value": "a"})
+
+    def test_is_free_without_prices(self):
+        self.assertTrue(Engine.is_free([], []))
+
+    def test_plan_without_rates_is_not_free(self):
+        self.assertFalse(Engine.is_free([{"productOfferingPrice": {"id": "plan"}}], []))
+
+    @parameterized.expand([
+        ("local_zero", {
+            "appliedBillingRateType": "one time",
+            "taxExcludedAmount": {"value": "0.00"},
+            "taxIncludedAmount": {"value": "0.00"},
+        }, True),
+        ("dome_zero", {"type": "One Time", "taxExcludedAmount": {"value": 0}}, True),
+        ("paid", {"type": "one time", "taxExcludedAmount": {"value": "0.01"}}, False),
+        ("recurring", {"appliedBillingRateType": "recurring"}, False),
+        ("usage", {"appliedBillingRateType": "usage"}, False),
+        ("prepaid", {"type": "recurring-prepaid", "taxExcludedAmount": {"value": 0}}, False),
+        ("missing_amount", {"type": "one time"}, False),
+        ("invalid_amount", {"type": "one time", "taxExcludedAmount": {"value": "invalid"}}, False),
+        ("nonzero_total", {
+            "type": "one time",
+            "taxExcludedAmount": {"value": 0},
+            "taxIncludedAmount": {"value": 1},
+        }, False),
+    ])
+    def test_is_free_with_one_rate(self, name, rate, expected):
+        prices = [{"productOfferingPrice": {"id": "plan"}}, {"productOfferingPrice": {"id": "component"}}]
+        self.assertEqual(Engine.is_free(prices, [rate]), expected)
+
+    def test_multiple_components_are_not_free(self):
+        prices = [{"productOfferingPrice": {"id": price_id}} for price_id in ("plan", "one-time", "recurring")]
+        zero = {"type": "one time", "taxExcludedAmount": {"value": 0}}
+        self.assertFalse(Engine.is_free(prices, [zero]))
+        self.assertFalse(Engine.is_free(prices, [zero, {"appliedBillingRateType": "recurring"}]))
 
     def test_resolve_charging_initial(self):
         engine = Engine(MagicMock())
@@ -133,6 +169,70 @@ class EngineTestCase(TestCase):
         order.save.assert_called_once_with()
         billing_client.return_value.create_batch_customer_rates.assert_not_called()
         payment_client.get_payment_client_class.assert_not_called()
+
+    @patch("wstore.charging_engine.engines.engine.PaymentClient")
+    @patch("wstore.charging_engine.engines.engine.InventoryClient")
+    @patch("wstore.charging_engine.engines.engine.BillingClient")
+    def test_free_plan_keeps_configuration_without_billing(self, billing_client, inventory_client, payment_client):
+        contract = Contract(item_id="1")
+        order = MagicMock(contracts=[contract])
+        engine = Engine(order)
+        prices = [{"productOfferingPrice": {"id": price_id}} for price_id in ("plan", "zero")]
+        characteristics = [{"name": "size", "value": "S"}]
+        engine.execute_billing = MagicMock(return_value=(
+            [{"appliedBillingRateType": "one time", "taxExcludedAmount": {"value": "0.00"}}],
+            {"taxIncludedAmount": {"value": 0}},
+            {"productPrice": prices, "productCharacteristic": characteristics, "status": "created"},
+        ))
+        inventory_client.return_value.create_product.return_value = {"id": "free-product", "relatedParty": []}
+
+        self.assertIsNone(engine.process_initial_charging(RAW_ORDER))
+
+        inventory_client.return_value.create_product.assert_called_once_with({"status": "created"})
+        self.assertEqual(contract.product_id, "free-product")
+        self.assertEqual(contract.customer_bill, {})
+        self.assertEqual(contract.applied_rates, [])
+        self.assertEqual(contract.prd_after_paid, {"product_price": prices, "product_characteristic": characteristics})
+        billing_client.return_value.create_batch_customer_rates.assert_not_called()
+        billing_client.return_value.create_customer_bill.assert_not_called()
+        payment_client.get_payment_client_class.assert_not_called()
+        order.save.assert_called_once_with()
+
+    @patch("wstore.charging_engine.engines.engine.PaymentClient")
+    @patch("wstore.charging_engine.engines.engine.InventoryClient")
+    @patch("wstore.charging_engine.engines.engine.BillingClient")
+    def test_mixed_order_separates_free_contracts_from_payment(self, billing_client, inventory_client, payment_client):
+        ids = ("legacy", "zero", "paid", "recurring")
+        raw_order = {"productOrderItem": [{"id": item_id} for item_id in ids]}
+        order = MagicMock(contracts=[Contract(item_id=item_id) for item_id in ids])
+        engine = Engine(order)
+        products = {item_id: {"productPrice": [{"productOfferingPrice": {"id": item_id}}]} for item_id in ids}
+        engine.execute_billing = MagicMock(side_effect=[
+            ([], {}, {}),
+            ([{"type": "one time", "taxExcludedAmount": {"value": 0}}], {}, products["zero"]),
+            ([{"type": "one time", "taxExcludedAmount": {"value": 10}}], {}, products["paid"]),
+            ([{"appliedBillingRateType": "recurring"}], {}, products["recurring"]),
+        ])
+        inventory_client.return_value.create_product.side_effect = [
+            {"id": "product-" + item_id, "relatedParty": []} for item_id in ids
+        ]
+        billing_client.return_value.create_batch_customer_rates.side_effect = [([{"id": "rate"}], False), ([], True)]
+        billing_client.return_value.create_customer_bill.side_effect = [{"id": "bill", "taxIncludedAmount": 10}, {}]
+
+        engine.process_initial_charging(raw_order)
+
+        legacy, zero, paid, recurring = order.contracts
+        self.assertEqual(order.pending_payment["free_contracts"], [legacy.item_id, zero.item_id])
+        for contract in (legacy, zero):
+            self.assertEqual(contract.customer_bill, {})
+            self.assertEqual(contract.applied_rates, [])
+        self.assertEqual(paid.customer_bill["id"], "bill")
+        self.assertTrue(recurring.customer_bill["internal"])
+        transactions = order.pending_payment["transactions"]
+        self.assertEqual([t["item"] for t in transactions], ["paid", "recurring"])
+        self.assertTrue(transactions[1]["recurring"])
+        client = payment_client.get_payment_client_class.return_value.return_value
+        client.start_redirection_payment.assert_called_once_with(transactions)
 
     @patch("wstore.charging_engine.engines.engine.PaymentClient")
     @patch("wstore.charging_engine.engines.engine.InventoryClient")
@@ -238,6 +338,8 @@ class EngineTestCase(TestCase):
         contract = MagicMock()
         contract.item_id = "1"
         contract.product_id = "existing-product"
+        contract.applied_rates = ["previous-rate"]
+        contract.customer_bill = {"id": "previous-bill"}
 
         order = MagicMock()
         order.order_id = "order-1"
@@ -261,6 +363,8 @@ class EngineTestCase(TestCase):
         # For a modification the existing product is fetched, not created
         inventory_client.return_value.get_product.assert_called_once_with("existing-product")
         inventory_client.return_value.create_product.assert_not_called()
+        self.assertEqual(contract.applied_rates, [])
+        self.assertEqual(contract.customer_bill, {})
 
     @patch("wstore.charging_engine.engines.engine.InventoryClient")
     @patch("wstore.charging_engine.engines.engine.BillingClient")

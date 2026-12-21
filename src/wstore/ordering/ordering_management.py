@@ -25,6 +25,7 @@ from logging import getLogger
 
 import requests
 from django.conf import settings
+from requests.exceptions import RequestException
 
 from wstore.admin.users.notification_handler import NotificationsHandler
 from wstore.charging_engine.charging.billing_client import BillingClient
@@ -422,16 +423,13 @@ class OrderingManager:
         # product["productCharacteristic"].extend([{"name": "service", "value": service}] for service in services)
 
         # ready to overwrite product characteristic
-        product["productCharacteristic"] = []
-        product["productPrice"] = []
         logger.debug("product characteristic treatment")
 
-        if extra_char is not None:
-            product["productCharacteristic"].extend(extra_char)
-
-        if contract and contract.prd_after_paid is not None:
-            product["productCharacteristic"].extend(contract.prd_after_paid["product_characteristic"])
-            product["productPrice"].extend(contract.prd_after_paid["product_price"])
+        if contract and contract.prd_after_paid:
+            product["productCharacteristic"] = (extra_char or []) + contract.prd_after_paid["product_characteristic"]
+            product["productPrice"] = contract.prd_after_paid["product_price"]
+        elif extra_char:
+            product.setdefault("productCharacteristic", []).extend(extra_char)
 
         logger.info("Creating/updating product in the inventory")
         new_product = inventory_client.create_product(product) if contract == None\
@@ -528,8 +526,7 @@ class OrderingManager:
 
         logger.info("Items completed")
 
-    def notify_item_completed(self, order_model: Order, contract: Contract, raw_order):
-
+    def _payment_characteristics(self, order_model: Order, contract: Contract):
         extra_char = []
         attr_name = "paymentPreAuthorizationId"
         if settings.PAYMENT_METHOD != "dpas":
@@ -543,7 +540,29 @@ class OrderingManager:
                 pass
         for sale_id in order_model.sales_ids:
             extra_char.append({"name": attr_name, "value": sale_id})
+        return extra_char
 
+    def activate_free_contracts(self, order_model: Order, raw_order: dict, free_item_ids: list) -> bool:
+        success = True
+        items_by_id = {item["id"]: item for item in raw_order["productOrderItem"]}
+        for item_id in free_item_ids:
+            try:
+                item = items_by_id[item_id]
+                if item.get("state") in ("completed", "failed", "cancelled"):
+                    continue
+                contract = order_model.get_item_contract(item_id)
+                if contract.processed:
+                    continue
+                offering_info = self.get_offer_info(item)
+                if self._get_mode(offering_info) == "automatic":
+                    self._activate_automatic_item(order_model, contract, raw_order, offering_info, extra_char=[])
+            except Exception:
+                logger.exception("Could not activate free item %s of order %s", item_id, order_model.order_id)
+                success = False
+        return success
+
+    def notify_item_completed(self, order_model: Order, contract: Contract, raw_order, bill_settled: bool = False):
+        extra_char = self._payment_characteristics(order_model, contract)
         # Get product offering
         offering_info = self.get_offer_info_by_item_id(contract.item_id)
 
@@ -551,14 +570,38 @@ class OrderingManager:
         if "productOfferingTerm" in offering_info:
                 mode = 'manual'
                 for term in offering_info["productOfferingTerm"]:
+                    if "name" not in term or "description" not in term:
+                        continue
                     if term["name"].lower() == "procurement":
                         mode = term["description"].lower()
                         break
 
                 if mode != 'automatic':
+                    if mode == "payment-automatic" and any(
+                        item["id"] == contract.item_id and item.get("state") == "completed"
+                        for item in raw_order["productOrderItem"]
+                    ):  # We need to add preAuthId for semi items that the seller has already completed
+                        if extra_char:
+                            inventory = InventoryClient()
+                            product = inventory.get_product(contract.product_id)
+                            chars = product.get("productCharacteristic") or []
+                            existing = {(char.get("name"), str(char.get("value"))) for char in chars}
+                            additions = [
+                                char for char in extra_char if (char["name"], str(char["value"])) not in existing
+                            ]
+                            if additions:
+                                inventory.patch_product(contract.product_id, {"productCharacteristic": chars + additions})
                     order_model.mark_contract_as_processed(contract.item_id)
+                    # Update the billing for automatic payment
+                    if mode == "payment-automatic" and not bill_settled:
+                        self._settle_semi_bill(contract)
                     return
 
+        self._activate_automatic_item(order_model, contract, raw_order, offering_info, extra_char)
+
+    def _activate_automatic_item(
+        self, order_model: Order, contract: Contract, raw_order: dict, offering_info: dict, extra_char: list
+    ):
         item_states = {
             "unchecked": 0,
             "acknowledged": 0,
@@ -661,14 +704,24 @@ class OrderingManager:
                     return
 
                 order = self.ordering_client.get_order(order_model.order_id)
-                self.notify_item_completed(order_model, contract, order)
+                self.notify_item_completed(order_model, contract, order, bill_settled=True)
             finally:
                 if order_model is not None:
                     db.wstore_order.find_one_and_update({"_id": order_model.pk}, {"$set": {"_lock": False}})
 
-    def process_order_completed(self, raw_order): # for manual procurement
+    def _settle_semi_bill(self, contract):
+        logger.info("updating cb")
+        # TODO: propagate currency unit through the contract; TBD if it is needed or not
+        item_cb = contract.customer_bill
+        if item_cb.get("id") and not item_cb.get("internal", False):
+            try:
+                BillingClient().set_customer_bill("settled", item_cb["id"])
+            except RequestException:
+                logger.exception("Payment confirmed but could not settle customer bill %s", item_cb["id"])
+
+    def process_order_completed(self, raw_order_only_completed, products=()): # for manual procurement
         # TBD: It is easy to set a checking that only allows activation of product if it was paid previously
-        orders = Order.objects.filter(order_id=raw_order["id"])
+        orders = Order.objects.filter(order_id=raw_order_only_completed["id"])
         logger.debug('starting a non-automatic procurement handling')
 
         order_model = None
@@ -677,38 +730,42 @@ class OrderingManager:
         else:
             logger.info("Order not found in the database, externally processed or fully manual")
 
-        extra_char = []
-        if order_model is not None:
-            for sale_id in order_model.sales_ids:
-                extra_char.append({"name": "paymentPreAuthorizationId", "value": sale_id})
+        def offering_id(item):
+            ref = item.get("productOffering") or {}
+            return ref.get("id") or ref.get("href")
 
+        contracts_by_item_id = {c.item_id: c for c in order_model.get_contracts()} if order_model is not None else {}
+        products_by_id = {p["id"]: p for p in products}
+        products_by_offering_id = {offering_id(p): p for p in products if p.get("productOffering")}
         activated_products = []
-        for orderItem in raw_order["productOrderItem"]:
-            contract = None
-            if order_model is not None:
-                contracts = [ cnt for cnt in order_model.get_contracts() if cnt.item_id == orderItem["id"] ]
+        for orderItem in raw_order_only_completed["productOrderItem"]:  # The raw order is expected to be with only completed items
+            contract = contracts_by_item_id.get(orderItem["id"])
+            if contract is not None:
+                product = products_by_id.get(contract.product_id)
+            else:
+                # Manual items have no contract linking them to an inventory product.
+                product = products_by_offering_id.get(offering_id(orderItem))
 
-                if len(contracts) > 0:
-                    contract = contracts[0]
+            if product is not None and product.get("status") != "created":
+                continue
+
+            offering_info = self.get_offer_info(orderItem)
+            if self._get_mode(offering_info) == "automatic":
+                continue
 
             # Create the product for the orderItem
-            offering_info = self.get_offer_info(orderItem)
-            new_product = self.complete_inventory_product(raw_order, orderItem, offering_info, extra_char=extra_char, contract=contract)
-
-            # Update the billing for automatic payment
             if contract is not None:
-                logger.info("updating cb")
-                billing_client = BillingClient()
-                # TODO: propagate currency unit through the contract; TBD if it is needed or not
-                item_cb = contract.customer_bill
-                if "id" in item_cb:
-                    billing_client.set_customer_bill("settled", item_cb["id"])
-
-                self._activate_order_product(raw_order, new_product)
+                extra_char = self._payment_characteristics(order_model, contract) if contract.processed else []
+                product = self.complete_inventory_product(
+                    raw_order_only_completed, orderItem, offering_info, extra_char=extra_char, contract=contract
+                )
+                self._activate_order_product(raw_order_only_completed, product)
             else:
                 # Activate product for manual payment
-                self._activate_order_product(raw_order, new_product, manual=True)
-            activated_products.append((new_product, offering_info))
+                if product is None:
+                    product = self.complete_inventory_product(raw_order_only_completed, orderItem, offering_info)
+                self._activate_order_product(raw_order_only_completed, product, manual=True)
+            activated_products.append((product, offering_info))
 
         for product, offering in activated_products:
             NotificationsHandler.send_acquired_notification(product, offering)

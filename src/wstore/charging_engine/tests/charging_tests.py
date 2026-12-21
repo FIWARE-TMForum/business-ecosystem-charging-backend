@@ -1285,7 +1285,7 @@ class PaymentConfirmationTestCase(TestCase):
 
         # Mock Order
         views.Order = MagicMock()
-        self._free_contracts = [MagicMock(item_id="3"), MagicMock(item_id="4")]
+        self._free_contracts = ["2"]
         self._order_inst = MagicMock()
         self._order_inst.order_id = "1"
         self._order_inst.owner_organization = org
@@ -1295,7 +1295,7 @@ class PaymentConfirmationTestCase(TestCase):
         self._order_inst.hash_key = "sig"
 
         self._payment = {}
-        self._payment["transactions"] = [{"item": "1"}, {"item": "2"}]
+        self._payment["transactions"] = [{"item": "1"}]
         self._payment["free_contracts"] = self._free_contracts
         self._payment["concept"] = "initial"
 
@@ -1510,7 +1510,9 @@ class PaymentConfirmationTestCase(TestCase):
             self._order_inst.get_contract_by_cb_id.assert_called_once_with("cb-123")
 
             # Verify OrderingManager.notify_item_completed was called
-            self._ordering_manager_inst.notify_item_completed.assert_called_once()
+            self._ordering_manager_inst.notify_item_completed.assert_called_once_with(
+                self._order_inst, self._order_inst.get_contract_by_cb_id.return_value, self._raw_order, bill_settled=False
+            )
 
             # self.assertEquals(
             #     [call(self._raw_order, "completed", completed)],
@@ -1524,6 +1526,54 @@ class PaymentConfirmationTestCase(TestCase):
             )
             self._order_inst.delete.assert_called_once_with()
             # TODO: assert global state
+
+    @parameterized.expand([
+        ("paid", "accept", ["PROCESSED"], True),
+        ("transfer", "accept", ["pending"], True),
+        ("mixed", "accept", ["processed", "pending", "failed"], True),
+        ("all_failed", "accept", ["failed", "failed"], True),
+        ("empty", "accept", [], True),
+        ("cancelled", "cancel", ["processed"], False),
+    ])
+    def test_free_items_on_payment_confirmation(self, name, action, states, activate):
+        payouts = [{"paymentItemExternalId": str(i), "state": state} for i, state in enumerate(states)]
+        self._payment_inst.end_redirection_payment.return_value = (["sale"], payouts)
+        views.hmac = MagicMock(**{"new.return_value.hexdigest.return_value": BASIC_PAYPAL["signature"]})
+        request = self.factory.post("/", {**BASIC_PAYPAL, "confirm_action": action}, content_type="application/json")
+        request.user = self.user
+
+        response = views.PaymentConfirmation(permitted_methods=("POST",)).create(request)
+
+        self.assertEqual(response.status_code, 200)
+        if activate:
+            self._ordering_manager_inst.activate_free_contracts.assert_called_once_with(
+                self._order_inst, self._raw_order, ["2"]
+            )
+        else:
+            self._ordering_manager_inst.activate_free_contracts.assert_not_called()
+
+    def test_rejected_payment_confirmation_does_not_activate_free_items(self):
+        self._payment_inst.end_redirection_payment.side_effect = views.PaymentError("Invalid payment confirmation")
+        view = views.PaymentConfirmation(permitted_methods=("POST",))
+
+        with self.assertRaises(views.PaymentError):
+            view._accept_confirmation_request("1", self._order_inst, self._raw_order, self.user, self._payment_class, {})
+
+        self._ordering_manager_inst.activate_free_contracts.assert_not_called()
+
+    def test_free_activation_failure_does_not_cancel_a_confirmed_payment(self):
+        self._ordering_manager_inst.activate_free_contracts.return_value = False
+        views.hmac = MagicMock(**{"new.return_value.hexdigest.return_value": BASIC_PAYPAL["signature"]})
+        request = self.factory.post("/", BASIC_PAYPAL, content_type="application/json")
+        request.user = self.user
+
+        response = views.PaymentConfirmation(permitted_methods=("POST",)).create(request)
+
+        self.assertEqual(response.status_code, 200)
+        self.assertIn("free products could not be activated", json.loads(response.content)["message"])
+        self._ordering_manager_inst.notify_item_completed.assert_called_once()
+        self._order_inst.delete.assert_not_called()
+        self._ordering_inst.update_items_state.assert_not_called()
 
 
 MISSING_FIELD_RESP = {

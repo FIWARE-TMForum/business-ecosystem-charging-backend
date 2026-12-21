@@ -255,7 +255,7 @@ class PaymentConfirmation(Resource):
 
         # Instead of set_initial_states, we can call it directly
         try:
-            logger.debug(f"Calling notify_completed()...")
+            logger.debug(f"Calling notify_item_completed()...")
             om = OrderingManager()
             for payout_item in payout_list:
                 cb_id = payout_item["paymentItemExternalId"]
@@ -269,7 +269,7 @@ class PaymentConfirmation(Resource):
                         if not pre_value or "_lock" in pre_value and pre_value["_lock"]:
                             raise PaymentTimeoutError("The timeout set to process the payment has finished")
                         try:
-                            om.notify_item_completed(order, contract, raw_order)
+                            om.notify_item_completed(order, contract, raw_order, bill_settled=False)
                         finally:
                             db.wstore_order.find_one_and_update({"order_id": reference}, {"$set": {"_lock": False}}) # _lock is set to false
                     logger.info("processed transaction")
@@ -284,6 +284,10 @@ class PaymentConfirmation(Resource):
             logger.error("3.1. The products for order {} could not be created".format(raw_order["id"]))
             logger.error("reason: %s", e)
             raise PaymentError("Payment accepted the payment but something went wrong during the data processing")
+
+        free_item_ids = (order.pending_payment or {}).get("free_contracts")
+        if free_item_ids and not om.activate_free_contracts(order, raw_order, free_item_ids):
+            return 200, "Payment accepted, but some free products could not be activated."
 
         logger.debug(f"Payment accepted for order {order.order_id}.")
         return 200, "Ok"

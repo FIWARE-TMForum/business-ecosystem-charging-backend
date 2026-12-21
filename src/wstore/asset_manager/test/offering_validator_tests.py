@@ -58,6 +58,13 @@ class OfferingPricingTests(SimpleTestCase):
     @parameterized.expand(
         [
             ("one_time", data.BASE_OFFERING, [data.OT_OFFERING_PRICE], data.BASIC_PROD_SPEC, (False, False)),
+            (
+                "free_component",
+                data.BASE_OFFERING,
+                [dict(data.ZERO_PRICING, isBundle=False)],
+                data.BASIC_PROD_SPEC,
+                (False, False),
+            ),
             ("free", data.FREE_OFFERING, [], data.BASIC_PROD_SPEC, (False, False)),
             ("open", data.BASE_OFFERING, [data.OPEN_OFFERING_PRICE], data.BASIC_PROD_SPEC, (True, False)),
             ("custom", data.BASE_OFFERING, [data.CUSTOM_OFFERING_PRICING], data.BASIC_PROD_SPEC, (False, True)),
@@ -89,9 +96,75 @@ class OfferingPricingTests(SimpleTestCase):
         self.assertEqual(expected, self.pricing(offering, prices, product))
         self.assertEqual(len(prices), self.validator._catalog.get_price.call_count)
 
+    @parameterized.expand([("with_profile", 0), ("without_profile", "0.00"), ("padded_zero", " 00.00 ")])
+    def test_free_price_plan(self, name, value):
+        plan = deepcopy(data.PROFILE_PLAN_MULTIPLE)
+        plan["bundledPopRelationship"] = plan["bundledPopRelationship"][:1]
+        if name == "without_profile":
+            plan.pop("prodSpecCharValueUse")
+        component = {
+            **data.ZERO_PRICING,
+            **plan["bundledPopRelationship"][0],
+            "isBundle": False,
+            "price": {"unit": "EUR", "value": value},
+        }
+
+        self.assertEqual((False, False), self.pricing(data.BASE_OFFERING, [plan, component], data.PROFILE_PROD_SPEC))
+        self.assertEqual(self.validator._catalog.get_price.call_count, 2)
+
+    @parameterized.expand([
+        ("zero_first", 0, "recurring", 10),
+        ("zero_last", 1, "usage", 1),
+        ("paid_one_time", 1, "one time", 5),
+        ("two_zeros", 0, "one time", 0),
+    ])
+    def test_zero_one_time_must_be_the_only_component(self, name, zero_index, other_type, other_value):
+        other = dict(data.PRICE_COMPONENT_1, priceType=other_type, price={"unit": "EUR", "value": other_value})
+        components = [other]
+        components.insert(zero_index, dict(data.ZERO_PRICING, isBundle=False))
+
+        with self.assertRaisesRegex(ValueError, "only component"):
+            self.pricing(data.BASE_OFFERING, [data.PROFILE_PLAN_MULTIPLE, *components], data.PROFILE_PROD_SPEC)
+
+    def test_free_and_paid_plans_can_share_an_offering(self):
+        refs = data.PROFILE_PLAN_MULTIPLE["bundledPopRelationship"]
+        free = dict(data.PROFILE_PLAN_MULTIPLE, bundledPopRelationship=refs[:1])
+        paid = dict(data.PROFILE_PLAN_MULTIPLE, id="paid", name="Paid", bundledPopRelationship=refs[1:])
+        prices = [free, dict(data.ZERO_PRICING, isBundle=False), paid, data.PRICE_COMPONENT_2]
+
+        self.assertEqual((False, False), self.pricing(data.BASE_OFFERING_MULTIPLE, prices, data.PROFILE_PROD_SPEC))
+
+    @parameterized.expand([
+        ("usage", "usage", 0),
+        ("recurring", "recurring", 0),
+        ("prepaid", "recurring-prepaid", 0),
+        ("negative", "one time", -1),
+        ("zero_with_underscore", "one time", "0_0"),
+        ("zero_with_exponent", "one time", "0e0"),
+        ("negative_zero", "one time", "-0"),
+        ("positive_sign_zero", "one time", "+0"),
+        ("zero_without_integer", "one time", ".0"),
+        ("zero_without_fraction", "one time", "0."),
+        ("null", "one time", None),
+        ("false", "one time", False),
+        ("true", "one time", True),
+        ("non_numeric", "one time", "invalid"),
+        ("nan", "one time", "NaN"),
+        ("infinite", "one time", "Infinity"),
+    ])
+    def test_invalid_component_amounts(self, name, price_type, value):
+        component = dict(data.PRICE_COMPONENT_1, priceType=price_type, price={"unit": "EUR", "value": value})
+        plan = dict(data.PROFILE_PLAN_MULTIPLE, bundledPopRelationship=[{"id": component["id"]}])
+        with self.assertRaisesRegex(ValueError, "Invalid price"):
+            self.pricing(data.BASE_OFFERING, [plan, component], data.PROFILE_PROD_SPEC)
+
+    def test_missing_price_value(self):
+        with self.assertRaisesRegex(ValueError, "Invalid price"):
+            self.validator._validate_value_price({"unit": "EUR"})
+
     @parameterized.expand(
         [
-            ("zero", data.BASE_OFFERING, [data.ZERO_PRICING], data.BASIC_PROD_SPEC, "greater than zero"),
+            ("zero_without_is_bundle", data.BASE_OFFERING, [data.ZERO_PRICING], data.BASIC_PROD_SPEC, "greater than zero"),
             (
                 "missing_type",
                 data.BASE_OFFERING,
