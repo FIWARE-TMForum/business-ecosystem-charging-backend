@@ -1,35 +1,30 @@
-FROM ubuntu:24.04
+# Build the Python dependencies apart, so that the tools needed for it do not end up in the image
+FROM python:3.9-slim-bookworm AS build
+
+RUN apt-get update && apt-get -y install --no-install-recommends gcc libc6-dev
+
+COPY requirements.txt .
+RUN python -m venv /opt/venv && /opt/venv/bin/pip install --no-cache-dir -r requirements.txt
+
+
+FROM python:3.9-slim-bookworm
 
 LABEL MAINTAINER="Future Internet Consulting and Development Solutions S.L."
 
 ENV LOGLEVEL=info
 ENV VERSION=master
-ARG DEBIAN_FRONTEND=noninteractive
+ENV PATH=/opt/venv/bin:$PATH
 
-RUN mkdir /opt/business-ecosystem-charging-backend/
+# cron runs the scheduled tasks
+RUN apt-get update && apt-get -y install --no-install-recommends cron && \
+    rm -rf /var/lib/apt/lists/*
+
+COPY --from=build /opt/venv /opt/venv
+
 WORKDIR /opt/business-ecosystem-charging-backend/
 
-COPY requirements.txt requirements.txt
-COPY dev-requirements.txt dev-requirements.txt
 COPY src/ src/
-
-RUN apt-get update && apt-get -y install --no-install-recommends \
-    cron \
-    gcc \
-    git \
-    software-properties-common \
-    wget \
-    wkhtmltopdf \
-    xvfb && \
-    add-apt-repository -y ppa:deadsnakes/ppa && \
-    apt-get update && \
-    apt-get -y install --no-install-recommends python3.9 python3.9-distutils && \
-    wget -O /tmp/get-pip.py https://bootstrap.pypa.io/pip/3.9/get-pip.py && \
-    python3.9 /tmp/get-pip.py && \
-    python3.9 -m pip install --no-cache-dir --ignore-installed -r requirements.txt && \
-    python3.9 -m pip install --no-cache-dir --ignore-installed -r dev-requirements.txt && \
-    mkdir -p ./src/media/bills ./src/media/assets ./src/plugins && \
-    rm -rf /tmp/get-pip.py /var/lib/apt/lists/*
+RUN mkdir -p ./src/media/bills ./src/media/assets ./src/plugins
 
 COPY ./docker/entrypoint.sh /
 
