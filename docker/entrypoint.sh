@@ -73,13 +73,13 @@ test_connection "MongoDB" ${MONGO_HOST} ${MONGO_PORT}
 
 echo "Starting charging server"
 
-python3.9 manage.py migrate
+python manage.py migrate
 
 # Register and start the accounting/billing/payment scheduler cron jobs (settings.CRONJOBS),
 # only when this backend owns the billing engine
 if [ "${BAE_CB_BILLING_ENGINE}" = "local" ]; then
-    python3.9 manage.py crontab remove
-    python3.9 manage.py crontab add
+    python manage.py crontab remove
+    python manage.py crontab add
     service cron start
 fi
 
