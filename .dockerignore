@@ -1,0 +1,6 @@
+# Only what the images copy is relevant: keep local files out of the build context
+.git
+.venv
+**/__pycache__
+**/*.pyc
+src/media
