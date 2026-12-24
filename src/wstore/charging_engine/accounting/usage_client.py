@@ -39,8 +39,8 @@ class UsageClient:
 
     def _belongs_to_product(self, usage, product_id):
         belongs = False
-        for char in usage["usageCharacteristic"]:
-            if char["name"].lower() == "productid" and char["value"] == product_id:
+        for char in usage.get("usageCharacteristic") or []:
+            if (char.get("name") or "").lower() == "productid" and char.get("value") == product_id:
                 belongs = True
                 break
 

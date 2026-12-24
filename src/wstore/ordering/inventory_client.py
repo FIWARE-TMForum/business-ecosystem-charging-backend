@@ -318,21 +318,20 @@ class InventoryClient:
 
     def build_inventory_char(self, spec_char, value_field):
         value = None
-        values = spec_char[value_field]
-
+        values = spec_char.get(value_field) or []
         for val in values:
             if len(values) == 1 or val.get("isDefault", False):
                 if "valueFrom" in val:
-                    value = str(val["valueFrom"]) + " - " + str(val["valueTo"])
+                    value = str(val["valueFrom"]) + " - " + str(val.get("valueTo"))
                 else:
-                    value = str(val["value"])
+                    value = str(val.get("value"))
 
-                if "unitOfMeasure" in val:
+                if val.get("unitOfMeasure"):
                     value += " " + val["unitOfMeasure"]
 
         return {
             "id": "urn:ngsi-ld:characteristic:{}".format(str(uuid4())),
-            "name": spec_char["name"],
+            "name": spec_char.get("name"),
             "valueType": "string",
             "value": value
         }
@@ -348,7 +347,7 @@ class InventoryClient:
                 "id": str(resource_id),
                 "href": resource_spec.get("href") or str(resource_id),
             },
-            "resourceCharacteristic": [self.build_inventory_char(char, "resourceSpecCharacteristicValue") for char in resource_spec["resourceSpecCharacteristic"]],
+            "resourceCharacteristic": [self.build_inventory_char(char, "resourceSpecCharacteristicValue") for char in resource_spec.get("resourceSpecCharacteristic") or []],
             "relatedParty": parties,
             "resourceStatus": "reserved",
             "startOperatingDate": datetime.now(timezone.utc).isoformat().replace("+00:00", "Z")
@@ -380,7 +379,7 @@ class InventoryClient:
                 "id": str(service_id),
                 "href": service_spec.get("href") or str(service_id),
             },
-            "serviceCharacteristic": [self.build_inventory_char(char, "characteristicValueSpecification") for char in service_spec["specCharacteristic"]],
+            "serviceCharacteristic": [self.build_inventory_char(char, "characteristicValueSpecification") for char in service_spec.get("specCharacteristic") or []],
             "relatedParty": parties,
             "state": "reserved",
             "startDate": datetime.now(timezone.utc).isoformat().replace("+00:00", "Z")
@@ -446,9 +445,9 @@ class InventoryClient:
         product["relatedParty"] = [
             normalize_party_ref({
                 "id": party["id"],
-                "href": party["href"],
-                "role": party["role"]
-            }) for party in product["relatedParty"]
+                "href": party.get("href", party["id"]),
+                "role": party.get("role")
+            }) for party in product.get("relatedParty") or []
         ]
 
         product["relatedParty"].extend(get_operator_party_roles())

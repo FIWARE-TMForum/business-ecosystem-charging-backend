@@ -52,8 +52,9 @@ class PriceEngine:
                 and "usageSpecId" in component
                 and usage_item["usageSpecification"]["id"] == component["usageSpecId"]
             ):
-                for usage_char in usage_item["usageCharacteristic"]:
-                    if usage_char["name"] == component["unitOfMeasure"]["units"]:
+                units = (component.get("unitOfMeasure") or {}).get("units")
+                for usage_char in usage_item.get("usageCharacteristic") or []:
+                    if units is not None and usage_char.get("name") == units:
                         total += Decimal(str(usage_char["value"])) * Decimal(str(component["price"]["value"]))
 
         return total
@@ -346,7 +347,7 @@ class PriceEngine:
             pricing = self.download_pricing(pop_id)
 
             # If the price is a bundle download the components
-            if pricing["isBundle"]:
+            if pricing.get("isBundle"):
                 to_process = [self.download_pricing(pop["id"]) for pop in pricing.get("bundledPopRelationship", [])]
             else:
                 to_process = [pricing]

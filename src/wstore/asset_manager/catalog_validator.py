@@ -27,10 +27,14 @@ class CatalogValidator:
         self._has_terms = False
 
     def _get_characteristic_value(self, characteristic):
-        if len(characteristic["productSpecCharacteristicValue"]) > 1:
-            raise ProductError(f"The characteristic {characteristic['name']} must not contain multiple values")
+        values = characteristic.get("productSpecCharacteristicValue") or []
+        if len(values) > 1:
+            raise ProductError(f"The characteristic {characteristic.get('name')} must not contain multiple values")
 
-        return characteristic["productSpecCharacteristicValue"][0]["value"]
+        if len(values) == 0:
+            return None
+
+        return values[0].get("value")
 
     def parse_characteristics(self, product_spec):
         expected_chars = {
@@ -50,13 +54,18 @@ class CatalogValidator:
 
             # Extract the needed characteristics for processing digital assets
             is_digital = False
-            for char in product_spec["productSpecCharacteristic"]:
-                if char["name"].lower() in expected_chars:
+            for char in product_spec["productSpecCharacteristic"] or []:
+                char_name = (char.get("name") or "").lower()
+                if char_name in expected_chars:
                     is_digital = True
-                    expected_chars[char["name"].lower()].append(self._get_characteristic_value(char))
+                    char_value = self._get_characteristic_value(char)
+                    if char_value is not None:
+                        expected_chars[char_name].append(char_value)
 
-                if char["name"].lower() == "license":
-                    terms.append(self._get_characteristic_value(char))
+                if char_name == "license":
+                    license_value = self._get_characteristic_value(char)
+                    if license_value is not None:
+                        terms.append(license_value)
 
             for char_name in expected_chars:
                 # Validate the existence of the characteristic
