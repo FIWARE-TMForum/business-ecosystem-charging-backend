@@ -244,8 +244,6 @@ class RedsysClient(PaymentClient):
 
         success_sig = hmac.new(self._order.hash_key, accept_param.encode(), hashlib.sha256).hexdigest()
         cancel_sig = hmac.new(self._order.hash_key, cancel_param.encode(), hashlib.sha256).hexdigest()
-        logger.debug("success signature:" + success_sig)
-        logger.debug("cancel signature:" + cancel_sig)
 
         # Redsys appends its Ds_* response params to these URLs when the
         # terminal has "send parameters in the URLs" enabled

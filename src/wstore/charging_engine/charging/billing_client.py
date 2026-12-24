@@ -20,6 +20,8 @@
 # along with this program.  If not, see <http://www.gnu.org/licenses/>.
 
 
+from urllib.parse import quote
+
 import requests
 import datetime
 
@@ -55,6 +57,14 @@ class BillingClient:
     def get_customer_bills_by_state(self, state, limit=100, offset=0):
         url = get_service_url("billing", "customerBill")
         response = requests.get(url, params={"state": state, "limit": limit, "offset": offset}, verify=settings.VERIFY_REQUESTS)
+        response.raise_for_status()
+        return response.json()
+
+    def get_customer_bill(self, bill_id):
+        url = get_service_url("billing", f"customerBill/{quote(bill_id, safe=':')}")
+        response = requests.get(url, verify=settings.VERIFY_REQUESTS)
+        if response.status_code == 404:
+            return None
         response.raise_for_status()
         return response.json()
 

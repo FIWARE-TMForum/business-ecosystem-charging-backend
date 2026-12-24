@@ -176,7 +176,7 @@ class NotificationsTestCase(TestCase):
         model.objects.get_or_create.assert_called_once_with(defaults=defaults)
         handler.send_custom_email("recipient@example.org", "Subject", "Message")
 
-        notification_handler.smtplib.SMTP.assert_called_once_with("smtp.env.example.org", 2525)
+        notification_handler.smtplib.SMTP.assert_called_once_with("smtp.env.example.org", 2525, timeout=25)
         server = notification_handler.smtplib.SMTP.return_value
         server.login.assert_called_once_with("env-user", "env-password")
         self.assertEqual("env@example.org", server.sendmail.call_args[0][0])
@@ -192,7 +192,7 @@ class NotificationsTestCase(TestCase):
         handler = notification_handler.NotificationsHandler()
         handler.send_custom_email("recipient@example.org", "Subject", "Message")
 
-        notification_handler.smtplib.SMTP.assert_called_once_with("smtp.gmail.com", 587)
+        notification_handler.smtplib.SMTP.assert_called_once_with("smtp.gmail.com", 587, timeout=25)
         server = notification_handler.smtplib.SMTP.return_value
         server.login.assert_called_once_with("wstore", "passwd")
         self.assertEqual("wstore@email.com", server.sendmail.call_args[0][0])
@@ -247,7 +247,7 @@ class NotificationsTestCase(TestCase):
     def _validate_email_call(self, mime, emails=None):
         if emails is None:
             emails = ["user1@email.com", "user2@email.com"]
-        notification_handler.smtplib.SMTP.assert_called_once_with("smtp.gmail.com", 587)
+        notification_handler.smtplib.SMTP.assert_called_once_with("smtp.gmail.com", 587, timeout=25)
         notification_handler.smtplib.SMTP().starttls.assert_called_once_with()
         notification_handler.smtplib.SMTP().login.assert_called_once_with("wstore", "passwd")
         notification_handler.smtplib.SMTP().sendmail.assert_called_once_with(

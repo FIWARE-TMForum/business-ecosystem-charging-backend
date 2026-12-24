@@ -57,6 +57,9 @@ services:
           # - BAE_CB_NOTIFICATION_RECIPIENT_EMAIL_COMPLIANCE=compliance@example.com
 
           - BAE_CB_VERIFY_REQUESTS=True  # Whether or not the BAE validates SSL certificates on requests to external components 
+          #- BAE_CB_REQUEST_TIMEOUT=25  # Seconds to wait for other services (HTTP and SMTP)
+          #- BAE_CB_CRON_ENABLED=true  # Whether this container runs the scheduled tasks (billing, payments, terminations)
+          #- BAE_CB_DEBUG=false  # Django debug mode, never enable it in production
 
           # ----- Site configuration -----
           - BAE_SERVICE_HOST=http://proxy.docker:8004/  # External URL used to access the BAE

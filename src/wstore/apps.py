@@ -1,5 +1,9 @@
+import os
+
 from django.apps import AppConfig
 import logging
+
+from wstore.store_commons.http_timeout import install_default_timeout
 
 logger = logging.getLogger("wstore.default_logger")
 
@@ -9,7 +13,8 @@ def register_signals():
     from django.db.models.signals import post_save
     from django.dispatch import receiver
 
-    @receiver(post_save, sender=User, dispatch_uid="user_profile")
+    # weak=False: nothing else keeps a reference to this local function
+    @receiver(post_save, sender=User, dispatch_uid="user_profile", weak=False)
     def create_user_profile(sender, instance, created, **kwargs):
         from wstore.models import Organization, UserProfile
 
@@ -45,6 +50,7 @@ class WstoreConfig(AppConfig):
         # Creates a new user profile when an user is created
         # post_save.connect(create_user_profile, sender=User)
         register_signals()
+        install_default_timeout()
 
         testing = sys.argv[1:2] == ["test"] or sys.argv[1:2] == ["migrate"]
         if not testing:
@@ -57,7 +63,17 @@ class WstoreConfig(AppConfig):
                 Context.objects.create(failed_cdrs=[], failed_upgrades=[])
 
             self._create_indexes()
-            self._start_webhook_listener()
+            if self._runs_as_server(sys.argv):
+                self._start_webhook_listener()
+
+    @staticmethod
+    def _runs_as_server(argv):
+        """The queue workers belong to the server: a management command that started them
+        would take bills from the queue and stop before processing them"""
+        program = os.path.basename(argv[0]) if argv else ""
+        if program in ("manage.py", "django-admin"):
+            return argv[1:2] == ["runserver"]
+        return True
 
     def _create_indexes(self):
         """Create MongoDB indexes for performance optimization"""

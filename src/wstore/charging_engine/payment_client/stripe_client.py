@@ -81,8 +81,6 @@ class StripeClient(PaymentClient):
 
         success_sig = hmac.new(self._order.hash_key, accept_param.encode() , hashlib.sha256).hexdigest()
         cancel_sig = hmac.new(self._order.hash_key, cancel_param.encode() , hashlib.sha256).hexdigest()
-        logger.debug("success signature:" + success_sig) # It is supposed that in production debug() method will not print in the logs.
-        logger.debug("cancel signature:" + cancel_sig) # It is supposed that in production debug() method will not print in the logs.
 
         url += "checkout?session_id={CHECKOUT_SESSION_ID}&"
         return_url = url + accept_param + f"&sig={success_sig}"

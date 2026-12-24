@@ -62,7 +62,7 @@ class AuthenticationMiddleware:
             logger.debug("Error: " + str(e))
             return AnonymousUser()
 
-        if len(token_info) != 2 and token_info[0].lower() != "bearer":
+        if len(token_info) != 2 or token_info[0].lower() != "bearer":
             logger.info("Anonymous request due to invalid token header")
             return AnonymousUser()
 
@@ -111,7 +111,6 @@ class AuthenticationMiddleware:
         logger.debug(f"Current User: {user_id}")
         logger.debug(f"Current Party ID: {party_id}")
         logger.debug(f"Current User Party ID: {user_party_id}")
-        logger.debug(f"Current token: {token_info[1]}")
 
         return user
 

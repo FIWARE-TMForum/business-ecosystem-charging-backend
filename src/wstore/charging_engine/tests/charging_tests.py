@@ -24,6 +24,7 @@ import json
 from copy import deepcopy
 from datetime import datetime
 from importlib import reload
+from django.core.exceptions import ObjectDoesNotExist
 from django.test import TestCase
 from django.test.client import RequestFactory
 from mock import MagicMock, call
@@ -1250,6 +1251,12 @@ LOCK_CLOSED_RESP = {
 }
 
 
+PAID_NOT_ACTIVATED_RESP = {
+    "result": "correct",
+    "message": "Payment accepted, but the order could not be fully activated.",
+}
+
+
 class PaymentConfirmationTestCase(TestCase):
     tags = ("ordering", "paypal-conf")
 
@@ -1403,7 +1410,8 @@ class PaymentConfirmationTestCase(TestCase):
                 _invalid_ref,
                 True,
             ),
-            ("lock_closed", BASIC_PAYPAL, LOCK_CLOSED_RESP, None, _lock_closed, True),
+            # The payment is already done: the order is kept
+            ("lock_closed", BASIC_PAYPAL, PAID_NOT_ACTIVATED_RESP, None, _lock_closed, True),
             # (
             #     "timeout_finished",
             #     BASIC_PAYPAL,
@@ -1425,18 +1433,7 @@ class PaymentConfirmationTestCase(TestCase):
                 True,
                 True,
             ),
-            (
-                "exception",
-                BASIC_PAYPAL,
-                {
-                    "result": "error",
-                    "error": "The payment has been canceled: PaymentError: Payment accepted the payment but something went wrong during the data processing",
-                },
-                None,
-                _exception,
-                True,
-                True,
-            ),
+            ("exception", BASIC_PAYPAL, PAID_NOT_ACTIVATED_RESP, None, _exception, True),
         ]
     )
     def test_paypal_confirmation(
@@ -1526,6 +1523,8 @@ class PaymentConfirmationTestCase(TestCase):
             )
             self._order_inst.delete.assert_called_once_with()
             # TODO: assert global state
+        else:
+            self._order_inst.delete.assert_not_called()
 
     @parameterized.expand([
         ("paid", "accept", ["PROCESSED"], True),
@@ -1572,6 +1571,21 @@ class PaymentConfirmationTestCase(TestCase):
         self.assertEqual(response.status_code, 200)
         self.assertIn("free products could not be activated", json.loads(response.content)["message"])
         self._ordering_manager_inst.notify_item_completed.assert_called_once()
+        self._order_inst.delete.assert_not_called()
+        self._ordering_inst.update_items_state.assert_not_called()
+
+
+    @parameterized.expand(["notify_item_completed", "activate_free_contracts"])
+    def test_activation_error_does_not_cancel_a_paid_order(self, step):
+        getattr(self._ordering_manager_inst, step).side_effect = Exception("inventory is down")
+        views.hmac = MagicMock(**{"new.return_value.hexdigest.return_value": BASIC_PAYPAL["signature"]})
+        request = self.factory.post("/", BASIC_PAYPAL, content_type="application/json")
+        request.user = self.user
+
+        response = views.PaymentConfirmation(permitted_methods=("POST",)).create(request)
+
+        self.assertEqual(response.status_code, 200)
+        self.assertIn("could not be fully activated", json.loads(response.content)["message"])
         self._order_inst.delete.assert_not_called()
         self._ordering_inst.update_items_state.assert_not_called()
 
@@ -1760,3 +1774,25 @@ class PaymentRefundTestCase(TestCase):
 
         else:
             self.assertEquals(resp, {"error": "Sales cannot be refunded", "result": "error"})
+
+    def _refund(self):
+        request = self.factory.post(
+            "/", json.dumps({"orderId": "7"}), content_type="application/json", HTTP_ACCEPT="application/json"
+        )
+        request.user = self.user
+        return views.PaymentRefund(permitted_methods=("POST",)).create(request)
+
+    def test_order_of_another_organization_is_not_refunded(self):
+        self.user.is_staff = False
+        self.user.userprofile.current_organization = MagicMock()
+        self._order_inst.sales_ids = ["sale"]
+
+        self.assertEqual(self._refund().status_code, 403)
+        self._payment_inst.refund.assert_not_called()
+        self._order_inst.delete.assert_not_called()
+
+    def test_order_not_stored_has_nothing_to_refund(self):
+        views.Order.objects.get.side_effect = ObjectDoesNotExist()
+
+        self.assertEqual(self._refund().status_code, 200)
+        self._payment_inst.refund.assert_not_called()

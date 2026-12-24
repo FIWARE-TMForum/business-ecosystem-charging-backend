@@ -68,11 +68,9 @@ class NotificationsHandler:
             server.login(self._mailuser, self._password)
 
     def _send_email(self, recipient, msg):
-        logger.debug(
-            f"Sending email with {self._server}, {self._port}, {self._mailuser}, {self._fromaddr}, {self._password}"
-        )
+        logger.debug(f"Sending email with {self._server}, {self._port}, {self._mailuser}, {self._fromaddr}")
 
-        server = smtplib.SMTP(self._server, self._port)
+        server = smtplib.SMTP(self._server, self._port, timeout=settings.REQUEST_TIMEOUT)
         server.starttls()
         server.login(self._mailuser, self._password)
 
