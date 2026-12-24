@@ -75,12 +75,20 @@ echo "Starting charging server"
 
 python3.9 manage.py migrate
 
-# Register and start the accounting/billing/payment scheduler cron jobs (settings.CRONJOBS),
-# only when this backend owns the billing engine
-if [ "${BAE_CB_BILLING_ENGINE}" = "local" ]; then
+# Register and start the scheduled tasks (settings.CRONJOBS). The list depends on the
+# billing engine; set BAE_CB_CRON_ENABLED=false to run none in this container
+CRON_ENABLED="${BAE_CB_CRON_ENABLED:-true}"
+if [ "${CRON_ENABLED,,}" = "true" ]; then
+    export BAE_CB_CRON_ENV_FILE=/etc/charging-cron.env
+    (umask 077; python3.9 -c 'import os, shlex
+for name, value in os.environ.items():
+    if name.isidentifier():
+        print("export %s=%s" % (name, shlex.quote(value)))' > "${BAE_CB_CRON_ENV_FILE}")
+
     python3.9 manage.py crontab remove
     python3.9 manage.py crontab add
     service cron start
 fi
 
-gunicorn wsgi:application --workers 1 --forwarded-allow-ips "*" --log-file - --bind 0.0.0.0:8006 --log-level ${LOGLEVEL}
+# exec so that the server receives the termination signal of the container
+exec gunicorn wsgi:application --workers 1 --forwarded-allow-ips "*" --log-file - --bind 0.0.0.0:8006 --log-level ${LOGLEVEL}

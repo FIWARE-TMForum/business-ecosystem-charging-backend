@@ -20,9 +20,11 @@
 # along with this program.  If not, see <http://www.gnu.org/licenses/>.
 
 from os import environ, path
+
+from wstore.store_commons.utils.env import env_bool
 from services_settings import *
 
-DEBUG = True
+DEBUG = env_bool("BAE_CB_DEBUG", False)
 TEMPLATE_DEBUG = DEBUG
 
 ALLOWED_HOSTS = ["*"]
@@ -215,9 +217,16 @@ CRONJOBS = [
     ("0 23 * * *", "django.core.management.call_command", ["payment_scheduler"]),
     ("0 6 * * *", "django.core.management.call_command", ["payment_scheduler"]),
     ("0 3 * * *", "django.core.management.call_command", ["retry_pending_terminations"]),
-] if environ.get("BAE_CB_BILLING_ENGINE") == "local" else [
+] if environ.get("BAE_CB_BILLING_ENGINE", "local") == "local" else [
     ("0 3 * * *", "django.core.management.call_command", ["retry_pending_terminations"]),
 ]
+
+# cron starts the jobs with an empty environment: the entrypoint saves the one of the
+# container in this file, and the output of the jobs goes to the log of the container
+CRON_ENV_FILE = environ.get("BAE_CB_CRON_ENV_FILE")
+if CRON_ENV_FILE:
+    CRONTAB_COMMAND_PREFIX = f". {CRON_ENV_FILE} &&"
+    CRONTAB_COMMAND_SUFFIX = ">> /proc/1/fd/1 2>&1"
 
 CLIENTS = {
     "paypal": "wstore.charging_engine.payment_client.paypal_client.PayPalClient",
@@ -307,9 +316,7 @@ PAYMENT_METHOD = environ.get("BAE_CB_PAYMENT_METHOD", PAYMENT_METHOD)
 if PAYMENT_METHOD == "None":
     PAYMENT_METHOD = None
 
-VERIFY_REQUESTS = environ.get("BAE_CB_VERIFY_REQUESTS", VERIFY_REQUESTS)
-if isinstance(VERIFY_REQUESTS, str):
-    VERIFY_REQUESTS = VERIFY_REQUESTS == "True"
+VERIFY_REQUESTS = env_bool("BAE_CB_VERIFY_REQUESTS", VERIFY_REQUESTS)
 
 SITE = environ.get("BAE_SERVICE_HOST", SITE)
 LOCAL_SITE = environ.get("BAE_CB_LOCAL_SITE", LOCAL_SITE)
@@ -335,21 +342,15 @@ AUTHORIZE_SERVICE = environ.get("BAE_CB_AUTHORIZE_SERVICE", AUTHORIZE_SERVICE)
 
 PAYMENT_CLIENT = CLIENTS[PAYMENT_METHOD]
 
-PROPAGATE_TOKEN = environ.get("BAE_CB_PROPAGATE_TOKEN", PROPAGATE_TOKEN)
-if isinstance(PROPAGATE_TOKEN, str):
-    PROPAGATE_TOKEN = PROPAGATE_TOKEN == "True"
+PROPAGATE_TOKEN = env_bool("BAE_CB_PROPAGATE_TOKEN", PROPAGATE_TOKEN)
 
 AWS_ACCESS_KEY_ID = environ.get("AWS_ACCESS_KEY_ID", "")
 AWS_SECRET_ACCESS_KEY = environ.get("AWS_SECRET_ACCESS_KEY", "")
 BUCKET_NAME = environ.get("BUCKET_NAME", "")
 
-ACL_ENABLED = environ.get("ACL_ENABLED", False)
-if isinstance(ACL_ENABLED, str):
-    ACL_ENABLED = ACL_ENABLED == "True"
+ACL_ENABLED = env_bool("ACL_ENABLED", False)
 
-AWS_ENABLED = environ.get("AWS_ENABLED", False)
-if isinstance(AWS_ENABLED, str):
-    AWS_ENABLED = AWS_ENABLED == "True"
+AWS_ENABLED = env_bool("AWS_ENABLED", False)
 
 BILLING_ENGINE =  environ.get("BAE_CB_BILLING_ENGINE", "local")
 
@@ -358,7 +359,10 @@ RELATED_PARTY_SCHEMA_LOCATION = environ.get("BAE_CB_RELATED_PARTY_SCHEMA_LOCATIO
 DPAS_KEY = environ.get("DPAS_KEY", "")
 
 # PAYMENT AND BILLING RECURRING
-BILLING_HTTP_ENABLED = environ.get("BAE_CB_BILLING_BY_HTTP_TEST_ENABLED", "False") == "True"
+BILLING_HTTP_ENABLED = env_bool("BAE_CB_BILLING_BY_HTTP_TEST_ENABLED", False)
+
+# Seconds to wait for another service (HTTP or SMTP) before giving up
+REQUEST_TIMEOUT = float(environ.get("BAE_CB_REQUEST_TIMEOUT", "25"))
 # Must be positive and shorter than each subscription's billing cycle.
 PAYMENT_RECOVERY_GRACE_HOURS = float(environ.get("BAE_CB_PAYMENT_RECOVERY_GRACE_HOURS", "72"))
 

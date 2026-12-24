@@ -140,6 +140,10 @@ class CBWebhookDeduplicationTestCase(SimpleTestCase):
             patcher.start()
             self.addCleanup(patcher.stop)
 
+        billing = patch.object(cb_workers_service, "BillingClient")
+        billing.start().return_value.get_customer_bill.return_value = {"state": "settled"}
+        self.addCleanup(billing.stop)
+
         # Route the settled bill through the real renewal branch of complete_cb_webhook
         for name in ("get_database_connection", "Order", "BillingClient", "OrderingClient", "on_product_renewal"):
             patcher = patch.object(ordering_management, name)
@@ -328,6 +332,31 @@ class CBWebhookDeduplicationTestCase(SimpleTestCase):
     def test_upsert_race_on_unique_index_is_treated_as_duplicate(self):
         with patch.object(self.queue, "update_one", side_effect=DuplicateKeyError("E11000")):
             self._notify()
+        self.assertEqual(self._entries(), [])
+
+    def test_bill_that_is_not_settled_is_discarded_and_can_be_notified_again(self):
+        get_bill = cb_workers_service.BillingClient.return_value.get_customer_bill
+        get_bill.return_value = {"state": "new"}
+
+        self._notify()
+        self._drain()
+
+        self.on_product_renewal.assert_not_called()
+        self.assertEqual(self._entries(), [])
+
+        get_bill.return_value = {"state": "settled"}
+        self._notify()
+        self._drain()
+
+        self.on_product_renewal.assert_called_once()
+
+    def test_unknown_bill_is_discarded(self):
+        cb_workers_service.BillingClient.return_value.get_customer_bill.return_value = None
+
+        self._notify()
+        self._drain()
+
+        self.on_product_renewal.assert_not_called()
         self.assertEqual(self._entries(), [])
 
 

@@ -129,10 +129,11 @@ class CBWorkersServiceTestCase(TestCase):
 
 class CBWorkerNotificationTestCase(SimpleTestCase):
     def setUp(self):
-        for name in ('get_database_connection', 'OrderingManager'):
+        for name in ('get_database_connection', 'OrderingManager', 'BillingClient'):
             patcher = patch.object(cb_workers_service, name)
             setattr(self, name, patcher.start())
             self.addCleanup(patcher.stop)
+        self.BillingClient.return_value.get_customer_bill.return_value = {'state': 'settled'}
         self.service = CBWorkersService()
         self.service.cb_queue = MagicMock()
         self.task = {'_id': ObjectId(), 'cb_id': 'renewal-bill'}

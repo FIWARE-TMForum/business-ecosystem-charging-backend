@@ -42,6 +42,7 @@ from wstore.store_commons.resource import Resource
 from wstore.store_commons.utils.http import authentication_required, build_response, supported_request_mime_types
 from wstore.charging_engine.pricing_engine import PriceEngine
 from django.conf import settings
+from django.core.exceptions import ObjectDoesNotExist
 
 logger = getLogger("wstore.default_logger")
 
@@ -173,7 +174,6 @@ class PaymentConfirmation(Resource):
 
         if not order:
             raise ValueError("The provided reference does not identify a valid order")
-        logger.debug(order.hash_key)
         expected_signature = hmac.new(order.hash_key, f"client={client}&action={confirm_action}&ref={reference}".encode(), hashlib.sha256).hexdigest()
 
         if not hmac.compare_digest(signature, expected_signature):
@@ -253,7 +253,7 @@ class PaymentConfirmation(Resource):
 
         # states_processors[concept](ext_transactions, raw_order, order)
 
-        # Instead of set_initial_states, we can call it directly
+        # The payment is done from here on: a failure must not cancel nor delete the order
         try:
             logger.debug(f"Calling notify_item_completed()...")
             om = OrderingManager()
@@ -267,7 +267,7 @@ class PaymentConfirmation(Resource):
                     if contract.processed == False:
                         pre_value = db.wstore_order.find_one_and_update({"order_id": reference}, {"$set": {"_lock": True}})
                         if not pre_value or "_lock" in pre_value and pre_value["_lock"]:
-                            raise PaymentTimeoutError("The timeout set to process the payment has finished")
+                            raise PaymentTimeoutError("The order is already being processed")
                         try:
                             om.notify_item_completed(order, contract, raw_order, bill_settled=False)
                         finally:
@@ -278,16 +278,12 @@ class PaymentConfirmation(Resource):
                 else:
                     logger.info("failed transaction")
 
-
-        except Exception as e:
-            # The order is correct so we cannot set is as failed
-            logger.error("3.1. The products for order {} could not be created".format(raw_order["id"]))
-            logger.error("reason: %s", e)
-            raise PaymentError("Payment accepted the payment but something went wrong during the data processing")
-
-        free_item_ids = (order.pending_payment or {}).get("free_contracts")
-        if free_item_ids and not om.activate_free_contracts(order, raw_order, free_item_ids):
-            return 200, "Payment accepted, but some free products could not be activated."
+            free_item_ids = (order.pending_payment or {}).get("free_contracts")
+            if free_item_ids and not om.activate_free_contracts(order, raw_order, free_item_ids):
+                return 200, "Payment accepted, but some free products could not be activated."
+        except Exception:
+            logger.exception("Order %s is paid but it could not be fully activated", order.order_id)
+            return 200, "Payment accepted, but the order could not be fully activated."
 
         logger.debug(f"Payment accepted for order {order.order_id}.")
         return 200, "Ok"
@@ -376,7 +372,15 @@ class PaymentRefund(Resource):
         # the database in order to avoid an inconsistent state
         try:
             data = json.loads(request.body)
-            order = Order.objects.get(order_id=data["orderId"])
+            try:
+                order = Order.objects.get(order_id=data["orderId"])
+            except ObjectDoesNotExist:
+                # Manual orders are not stored here: there is nothing to refund
+                return build_response(request, 200, "Ok")
+
+            user = request.user
+            if not user.is_staff and order.owner_organization != user.userprofile.current_organization:
+                return build_response(request, 403, "You are not authorized to refund this order")
 
             payment_client = PaymentClient.get_payment_client_class()
 

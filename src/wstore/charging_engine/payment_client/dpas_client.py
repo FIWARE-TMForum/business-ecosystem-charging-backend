@@ -67,8 +67,6 @@ class DpasClient(PaymentClient):
         logger.debug("order reference: %s", self._order.order_id)
         success_sig = hmac.new(self._order.hash_key, f"client=dpas&action=accept&ref={str(self._order.order_id)}".encode() , hashlib.sha256).hexdigest()
         cancel_sig = hmac.new(self._order.hash_key, f"client=dpas&action=cancel&ref={str(self._order.order_id)}".encode() , hashlib.sha256).hexdigest()
-        logger.debug("success signature:" + success_sig) # It is supposed that in production debug() method will not print in the logs.
-        logger.debug("cancel signature:" + cancel_sig) # It is supposed that in production debug() method will not print in the logs.
 
         redirect_uri += "checkout?client=dpas"
         success_url = redirect_uri + "&action=accept&ref=" + str(self._order.order_id) + "&sig=" + success_sig
@@ -92,7 +90,6 @@ class DpasClient(PaymentClient):
         }
 
         try:
-            logger.debug(f"Using access token: {self._order.customer.userprofile.access_token}")
             logger.debug(f"Contacting DPAS with payload: {payload}")
 
             response = requests.post(self.api_url, json=payload, headers=headers)

@@ -28,6 +28,7 @@ import settings
 
 from wstore.ordering.ordering_management import OrderingManager
 from wstore.store_commons.database import get_database_connection
+from wstore.charging_engine.charging.billing_client import BillingClient
 
 logger = getLogger("wstore.charging_engine.cb_workers_service")
 
@@ -69,6 +70,11 @@ class CBWorkersService:
         logger.info(f"[{threading.current_thread().name}] Processing {task['cb_id']}")
 
         try:
+            if not self._is_settled(task['cb_id']):
+                # Forget it, so that a later genuine notification is not taken as a duplicate
+                logger.warning("Customer bill %s is not settled, notification discarded", task['cb_id'])
+                self.db.wstore_cb_queue.delete_one({"_id": task["_id"]})
+                return
             result = self.om.complete_cb_webhook(task['cb_id'])
         except Exception:
             logger.exception("Customer bill %s notification processing failed", task['cb_id'])
@@ -90,6 +96,10 @@ class CBWorkersService:
         else:
             self._finish(task, "done")
             logger.info(f"[{threading.current_thread().name}] Completed {task['cb_id']}")
+
+    def _is_settled(self, cb_id):
+        bill = BillingClient().get_customer_bill(cb_id)
+        return bill is not None and str(bill.get("state", "")).lower() == "settled"
 
     def _finish(self, task, state):
         # Keep the entry as a short-lived claim so duplicate deliveries are ignored;
